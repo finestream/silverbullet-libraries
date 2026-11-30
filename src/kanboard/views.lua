@@ -223,7 +223,7 @@ end
 -----------------------------------------------------------------------
 -- Kanboard.views.taskLink(id)
 --
--- Links a Kanboard task as markdown: [757](https://host/task/757).
+-- Links a Kanboard task as markdown: [15](https://host/task/15).
 --
 -- The address is the kbBaseUrl of the `kanboard` configuration, with
 -- trailing slashes and a trailing "jsonrpc.php" taken off. The id is
@@ -232,7 +232,7 @@ end
 -- link.
 --
 -- Usage in a page:
---   ${Kanboard.views.taskLink(757)}
+--   ${Kanboard.views.taskLink(15)}
 --
 -- Returns:
 --   string (markdown), or nil when id is not an integer from 1 to 2^53 - 1 or no
