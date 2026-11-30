@@ -786,7 +786,8 @@ tag.define {
 		purpose    = text,
 		provider   = text,                          -- for type external
 		hostname   = text,                          -- e.g. notes.example.org
-		lanIp      = schema.nullableArray("string"),-- macvlan containers
+		license    = text,                          -- SPDX expression, e.g. MIT; not validated
+		lanIp     = schema.nullableArray("string"),-- macvlan containers
 		auth       = configured(ITAM.typesOf("auth")),
 		network    = links,
 		exposedVia = links,                         -- the reverse proxy

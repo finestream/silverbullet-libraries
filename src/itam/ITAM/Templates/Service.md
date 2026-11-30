@@ -12,6 +12,7 @@ frontmatter: |
   partOf:  # the host page(s); the same software on several hosts is one service
   purpose:
   hostname:  # e.g. notes.example.org
+  #license:  # SPDX expression of the licence you use it under, e.g. MIT, Apache-2.0, AGPL-3.0-only
   auth:  # ${ITAM.hint("auth")}
   network:
   exposedVia:  # the reverse proxy, as a link
