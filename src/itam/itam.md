@@ -66,7 +66,9 @@ shown. The library writes nothing but the pages you create from its templates.
   frontmatter, keep the prose for what no field can hold: why, how, caveats.
 * Every storage has at least one policy, the layers below the data included;
   a *no backup* policy says that nothing protects it.
-* Record decisions with `ITAM: New Decision`; an index page with
+* Record decisions with `ITAM: New Decision`, which fills in `id` with the
+  highest `id` of the decisions plus one (`ITAM.drNextId()`); set `dr.nextId` to
+  keep a number from being reused after its record is deleted. An index page with
   `${ITAM.views.decisions { statuses = { "accepted", "provisional" } }}`,
   `${ITAM.views.drDueForReview()}` and `${ITAM.views.drProvisional()}` shows where they
   stand.
@@ -104,6 +106,7 @@ config.set {
       areas = { "infrastructure", "knowledge" }, -- allowed `area` values, one or a list per decision; {} allows any text
       deciders = "@me",                -- `deciders` of a new decision
       owner = "@me",                   -- `owner` of a new decision
+      nextId = 1,                      -- a new decision gets the highest `id` plus one, but at least this; raise it so that a deleted number is not reused
       reviewDays = 180,                -- a decision is due for review this many days after lastReviewed
       statuses = {                     -- the lifecycle, in order; an entry is a name, or a table with a name and properties
         { name = "draft", dot = "⚫", active = true },
