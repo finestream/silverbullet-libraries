@@ -432,8 +432,8 @@ end
 -----------------------------------------------------------------------
 -- serviceView(name)
 --
--- Service: its policies with their type, and what points to it (its
--- other links are in its frontmatter)
+-- Service: its license (SPDX, when set), its policies with their type,
+-- and what points to it (its other links are in its frontmatter)
 -----------------------------------------------------------------------
 local function serviceView(name, page)
 	local policies = {}
@@ -445,7 +445,7 @@ local function serviceView(name, page)
 		local runs, longest = tostring(page.license), 0
 		for run in string.gmatch(runs, "`+") do longest = math.max(longest, #run) end
 		local fence = string.rep("`", longest + 1)
-		local shown = string.gsub(runs, "[|\r\n]", " ")
+		local shown = string.gsub(runs, "[\r\n]", " ")
 		table.insert(parts, "**License:** " .. fence .. " " .. shown .. " " .. fence .. "\n")
 	end
 	for _, part in ipairs({
