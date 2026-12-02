@@ -33,8 +33,23 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # The action runs only a review workflow identical to the one on the
+      # default branch, so a pull request that changes this file gets no review
+      # and waits for a person.
+      - name: Is this workflow changed?
+        id: changed
+        env:
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          if git diff --quiet "origin/$DEFAULT" HEAD -- .github/workflows/claude-code-review.yml; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Review
         id: review
+        if: steps.changed.outputs.changed == 'false'
         continue-on-error: true
         uses: anthropics/claude-code-action@9f8ede8e419ef9c96137a6e6da7e943d25a08412 # v1.0.292
         with: &review
@@ -56,7 +71,7 @@ jobs:
       # timeout), so that a transient failure does not reach the fix round.
       - name: Review (retry)
         id: retry
-        if: steps.review.outputs.structured_output == ''
+        if: steps.changed.outputs.changed == 'false' && steps.review.outputs.structured_output == ''
         continue-on-error: true
         uses: anthropics/claude-code-action@9f8ede8e419ef9c96137a6e6da7e943d25a08412 # v1.0.292
         with: *review
@@ -76,8 +91,14 @@ jobs:
         env:
           FIRST: ${{ steps.review.outputs.structured_output }}
           SECOND: ${{ steps.retry.outputs.structured_output }}
+          CHANGED: ${{ steps.changed.outputs.changed }}
         run: |
           mkdir -p verdict
+          if [ "$CHANGED" = "true" ]; then
+            echo '{"blocking":true,"findings":[],"error":"this pull request changes the review workflow, which the action runs only as it is on the default branch; a person reviews and merges it"}' > verdict/review.json
+            echo "::error::This pull request changes the review workflow, so it cannot be reviewed by it; a person reviews and merges it."
+            exit 1
+          fi
           printf '%s' "${SECOND:-$FIRST}" > verdict/review.json
           if ! jq -e 'has("blocking")' verdict/review.json >/dev/null 2>&1; then
             echo '{"blocking":true,"findings":[],"error":"the review reported no verdict"}' > verdict/review.json
