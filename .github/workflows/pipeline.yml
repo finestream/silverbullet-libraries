@@ -89,6 +89,15 @@ jobs:
           if gh api --paginate "repos/$R/pulls/$number/files" --jq '.[].filename' | grep -q '^\.github/workflows/'; then
             out action escalate; out reason "it changes a workflow, which the review cannot check and the Action cannot push"; exit 0
           fi
+          review_run=$(jq -r '.[] | select(.name == "Claude Code Review" and .conclusion != "success") | .id' <<<"$runs")
+          if [ -n "$review_run" ]; then
+            dir=$(mktemp -d)
+            gh run download "$review_run" -R "$R" -n claude-review -D "$dir" >/dev/null 2>&1 || true
+            test_failed=$(jq -r '.[] | select(.name == "Test" and .conclusion != "success") | .id' <<<"$runs")
+            if [ -z "$test_failed" ] && ! jq -e '(.error | not) and (.findings | any(.blocking))' "$dir/review.json" >/dev/null 2>&1; then
+              out action escalate; out reason "the review gave no blocking finding to fix ($(jq -r '.error // "no verdict"' "$dir/review.json" 2>/dev/null || echo 'no verdict'))"; exit 0
+            fi
+          fi
           if [[ "$BRANCH" != claude/* ]]; then
             out action escalate; out reason "this branch is not a claude/ branch, so the Action does not push to it"; exit 0
           fi
