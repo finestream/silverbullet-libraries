@@ -24,6 +24,16 @@ Repository index:
 https://raw.githubusercontent.com/finestream/silverbullet-libraries/main/REPO.md
 ```
 
+## Development
+
+The `test` check parses every Lua fragment, builds the libraries and assembles the test space. To run the same steps locally (needs `make` and `luac5.4`):
+
+```sh
+for f in src/*/*.lua; do luac5.4 -p "$f"; done
+make build
+make testspace
+```
+
 ## Disclaimer
 
 This code is provided **as-is**, **without any kind of support or warranty**. I do not provide user support, bug-fixing, and/or feature development. 
