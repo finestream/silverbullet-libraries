@@ -155,7 +155,7 @@ Its configuration is the `taskTable` section of the `kanboard` key (`Kanboard.vi
 
 ## Pipeline (GitHub Actions)
 
-An issue or comment by `finestream` that mentions `@claude` starts `claude.yml`: Claude works on a `claude/` branch and opens the pull request with `Refs #n` (never a closing keyword, so the issue stays open). Every pull request gets two required checks (ruleset `main (agents)`): `test` and `claude-review`, which fails on a blocking finding. `pipeline.yml` runs after them: both green, it squash-merges and sets the `Refs` issues to the status *Hand-over*; a failure on a `claude/` branch goes back to Claude on the same branch, at most 3 rounds, then the label `needs-person` and one comment. Branches other than `main`, `claude/**` and `dependabot/**` take pushes only from an admin (ruleset `branches (agents)`).
+An issue or comment by `finestream` that mentions `@claude` starts `claude.yml`: Claude works on a `claude/` branch and opens the pull request with `Refs #n` (never a closing keyword, so the issue stays open). Every pull request gets two required checks (ruleset `main (agents)`): `test` and `claude-review`, which fails on a blocking finding. `pipeline.yml` runs after them: both green, it squash-merges and sets the `Refs` issues to the status *In review*; a failure on a `claude/` branch goes back to Claude on the same branch, at most 3 rounds, then the label `needs-person` and one comment. Branches other than `main`, `claude/**` and `dependabot/**` take pushes only from an admin (ruleset `branches (agents)`).
 
 **No version bump, no tag, no release file in a change** (`RELEASE_*`, `releases/`) unless `finestream` asks for a release; the review treats one as blocking.
 
