@@ -432,15 +432,23 @@ end
 -----------------------------------------------------------------------
 -- serviceView(name)
 --
--- Service: its policies with their type, and what points to it (its
--- other links are in its frontmatter)
+-- Service: its license (SPDX, when set), its policies with their type,
+-- and what points to it (its other links are in its frontmatter)
 -----------------------------------------------------------------------
 local function serviceView(name, page)
 	local policies = {}
 	for _, value in ipairs(ITAM.list(page.policies)) do
 		table.insert(policies, ITAM.page(ITAM.unlink(value)) or { name = ITAM.unlink(value) })
 	end
-	return {
+	local parts = {}
+	if page.license ~= nil and page.license ~= "" then
+		local runs, longest = tostring(page.license), 0
+		for run in string.gmatch(runs, "`+") do longest = math.max(longest, #run) end
+		local fence = string.rep("`", longest + 1)
+		local shown = string.gsub(runs, "[\r\n]", " ")
+		table.insert(parts, "**License:** " .. fence .. " " .. shown .. " " .. fence .. "\n")
+	end
+	for _, part in ipairs({
 		section("Policies", { "policy", "type" },
 			pageRows(sortByType(policies, "policy"), { "type" })),
 		section("Exposes", { "service", "hostname", "auth" },
@@ -449,7 +457,10 @@ local function serviceView(name, page)
 			pageRows(sortByName(ITAM.views.linkedTo("service", "authVia", name)), { "hostname" })),
 		section("Used by", { "name", "type" },
 			pageRows(sortByName(ITAM.views.linkedTo("component", "dependsOn", name)), { "type" })),
-	}
+	}) do
+		table.insert(parts, part)
+	end
+	return parts
 end
 
 -----------------------------------------------------------------------

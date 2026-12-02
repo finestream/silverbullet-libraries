@@ -249,14 +249,14 @@ library's own; a space that restricts what pages may call (an allowlist) needs
 | Kind | Sections |
 | --- | --- |
 | host | Services, Storage, Jobs, Networks: what it offers, holds, runs, connects to |
-| service | Policies (its `policies`, with their type), Exposes (services whose `exposedVia` is this page), Logs in (`authVia`), Used by (`dependsOn`) |
+| service | License (its `license`, only when set), Policies (its `policies`, with their type), Exposes (services whose `exposedVia` is this page), Logs in (`authVia`), Used by (`dependsOn`) |
 | storage | Stack (the layers below and above, along `on`), Backup chain (with copies and offsite count), Backup diagram |
 | network | Diagram, Members (hosts first); on a LAN also Addresses (every `lanIp` on it, macvlan containers of its hosts included) |
 | policy | Storage under the policy (with copies and offsite count), Services under the policy (with their host), Jobs implementing it |
 | job | Copies (source to target) |
 | decision (`dr`) | Governs (objects whose `decision` is this page) |
 
-Every section is always shown; an empty one says *none*. Lists are sorted by
+Every section is always shown (except the service License line, which only appears when set); an empty one says *none*. Lists are sorted by
 `type`, in the order of the type list, then by name. Tables are built as
 Markdown; a view with a diagram converts its tables to HTML and joins
 everything into one block, each section and diagram in its own `div`.
@@ -273,6 +273,10 @@ everything into one block, each section and diagram in its own `div`.
   of areas, one of `dr.areas`, when those lists are configured.
 * `type` and `auth` must be in the list of their kind. A service's `type` may
   be a list when it runs differently per host.
+* A service may have a `license`, a string with an SPDX licence expression
+  (`MIT`, `Apache-2.0`, `AGPL-3.0-only`). For software offered under several
+  licences it holds the one the installation uses it under. It is optional and
+  not checked against the SPDX list.
 * `status` must be one of the values configured for the kind (`statuses`,
   `dr.statuses`), and is required unless the kind's entry says `optional`. A
   kind without `status` does not check the field.
