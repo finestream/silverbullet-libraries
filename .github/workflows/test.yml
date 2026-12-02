@@ -1,0 +1,39 @@
+name: Test
+
+# The required check `test`: every Lua fragment parses, and every library and
+# the test space build.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Lua
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends lua5.4
+
+      - name: Parse the Lua sources
+        run: |
+          for f in src/*/*.lua; do
+            echo "$f"
+            luac5.4 -p "$f"
+          done
+
+      - name: Build the libraries
+        run: make build
+
+      - name: Assemble the test space
+        run: make testspace
