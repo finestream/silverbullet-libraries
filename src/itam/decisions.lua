@@ -28,6 +28,29 @@ local function statusSchema()
 end
 
 -----------------------------------------------------------------------
+-- ITAM.drNextId()
+--
+-- The `id` for a new decision: the highest `id` among the pages tagged
+-- `dr`, plus one, but never below the configured `dr.nextId`. Without
+-- that counter a number is handed out again when the record with the
+-- highest id is deleted; a space that must never reuse one sets
+-- `dr.nextId` to the next number to hand out and raises it from time to
+-- time.
+--
+-- Returns: a number
+-----------------------------------------------------------------------
+function ITAM.drNextId()
+	local highest = 0
+	for _, page in ipairs(ITAM.pages("dr")) do
+		local id = tonumber(page.id)
+		if id and id > highest then highest = id end
+	end
+	local floor = tonumber(ITAM.config().dr.nextId) or 1
+	if highest + 1 > floor then floor = highest + 1 end
+	return floor
+end
+
+-----------------------------------------------------------------------
 -- Tag dr
 --
 -- The configured lifecycle and areas become enums and the configured

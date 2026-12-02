@@ -61,6 +61,7 @@ ITAM.defaults = {
 		areas = {},         -- the allowed `area` values; an empty list allows any text
 		deciders = "",      -- `deciders` of a new decision, e.g. "@me"
 		owner = "",         -- `owner` of a new decision
+		nextId = nil,       -- optional floor for the `id` of a new decision (see ITAM.drNextId)
 		reviewDays = 180,   -- days after `lastReviewed` until a decision is due for review
 		-- The lifecycle: the `status` values of a decision in their order; the
 		-- first is what a new decision gets. An entry is a name, or a table
