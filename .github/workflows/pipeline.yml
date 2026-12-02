@@ -32,6 +32,7 @@ env:
   BRANCH: ${{ github.event.workflow_run.head_branch }}
   SHA: ${{ github.event.workflow_run.head_sha }}
   MAX_ROUNDS: 3
+  TEST_PATH: .github/workflows/test.yml
 
 jobs:
   decide:
@@ -73,8 +74,9 @@ jobs:
             echo "#$number waits for a person."; out action none; exit 0
           fi
           runs=$(gh api "repos/$R/actions/runs?head_sha=$SHA&event=pull_request&per_page=100" \
-            --jq '[.workflow_runs[] | select(.name == "Test" or .name == "Claude Code Review")]
-                  | group_by(.name) | map(max_by(.created_at))')
+            --jq '[.workflow_runs[] | select(.path == env.TEST_PATH or .path == ".github/workflows/claude-code-review.yml")
+                    | .name = (if .path == env.TEST_PATH then "Test" else "Claude Code Review" end)]
+                  | group_by(.path) | map(max_by(.created_at))')
           if [ "$(jq length <<<"$runs")" -lt 2 ] || jq -e 'any(.status != "completed")' <<<"$runs" >/dev/null; then
             echo "Not every check has finished for $SHA."; out action none; exit 0
           fi
@@ -84,17 +86,25 @@ jobs:
           out failed "$(jq -r '[.[] | select(.conclusion != "success") | "[\(.name)](\(.html_url)) (\(.conclusion))"] | join(", ")' <<<"$runs")"
           out test_run "$(jq -r '.[] | select(.name == "Test" and .conclusion != "success") | .id' <<<"$runs")"
           out review_run "$(jq -r '.[] | select(.name == "Claude Code Review" and .conclusion != "success") | .id' <<<"$runs")"
+          if gh api --paginate "repos/$R/pulls/$number/files" --jq '.[].filename' | grep -q '^\.github/workflows/'; then
+            out action escalate; out reason "it changes a workflow, which the review cannot check and the Action cannot push"; exit 0
+          fi
           if [[ "$BRANCH" != claude/* ]]; then
             out action escalate; out reason "this branch is not a claude/ branch, so the Action does not push to it"; exit 0
           fi
-          # A round is a run of this workflow for this branch whose job `round` succeeded.
-          rounds=0
-          for id in $(gh api "repos/$R/actions/workflows/pipeline.yml/runs?per_page=100" \
-              | jq -r --arg t "Pipeline $BRANCH" '.workflow_runs[] | select(.display_title == $t) | .id'); do
+          # Rounds so far: runs of this workflow for this branch whose job `round`
+          # succeeded, or commits of the pull request starting with "Fix checks:",
+          # whichever is more.
+          by_jobs=0
+          for id in $(T="Pipeline $BRANCH" gh api --paginate "repos/$R/actions/workflows/pipeline.yml/runs?per_page=100" \
+              --jq '.workflow_runs[] | select(.display_title == env.T) | .id'); do
             if gh api "repos/$R/actions/runs/$id/jobs" --jq '.jobs[] | select(.name == "round" and .conclusion == "success") | .id' | grep -q .; then
-              rounds=$((rounds + 1))
+              by_jobs=$((by_jobs + 1))
             fi
           done
+          by_commits=$(gh api --paginate "repos/$R/pulls/$number/commits?per_page=100" \
+            --jq '.[] | select(.commit.message | startswith("Fix checks:")) | .sha' | wc -l | tr -d ' ')
+          rounds=$(( by_jobs > by_commits ? by_jobs : by_commits ))
           if [ "$rounds" -ge "$MAX_ROUNDS" ]; then
             out action escalate; out reason "the checks still fail after $rounds fix rounds"; exit 0
           fi
@@ -178,7 +188,7 @@ jobs:
 
   round:
     needs: [decide, fix]
-    if: needs.fix.outputs.pushed == 'true'
+    if: always() && needs.fix.outputs.pushed == 'true'
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -201,7 +211,7 @@ jobs:
         id: merge
         run: |
           set -uo pipefail
-          json=$(gh pr view "$PR" --json title,body,headRefOid)
+          json=$(gh pr view "$PR" --json title,body,headRefOid --jq '.body //= ""')
           [ "$(jq -r .headRefOid <<<"$json")" = "$SHA" ] || { echo "The head moved; not merging."; exit 0; }
           title=$(jq -r .title <<<"$json")
           # Refer to issues without closing them: the issue goes to Hand-over instead.
@@ -218,7 +228,7 @@ jobs:
       - name: Hand over the issues
         if: steps.merge.outputs.merged == 'true'
         run: |
-          for n in $(grep -oiE '\brefs:? *#[0-9]+' "$RUNNER_TEMP/body" | grep -oE '[0-9]+' | sort -u); do
+          for n in $(grep -oiE '^[[:space:]]*refs:? *#[0-9]+' "$RUNNER_TEMP/body" | grep -oE '[0-9]+' | sort -u); do
             status=$(gh api -X PATCH "repos/$GH_REPO/issues/$n" -f status="Hand-over" --jq '.status.name // ""' 2>&1) || true
             if [ "$status" = "Hand-over" ]; then echo "#$n: Hand-over"; else echo "::warning::#$n was not set to Hand-over: $status"; fi
           done

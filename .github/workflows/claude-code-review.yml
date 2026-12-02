@@ -109,7 +109,7 @@ jobs:
             echo "## Review verdict"
             jq -r '.findings[] | "- \(if .blocking then "**blocking**" else "note" end) `\(.file)\(if .line then ":\(.line)" else "" end)`: \(.summary)"' verdict/review.json
           } >> "$GITHUB_STEP_SUMMARY"
-          if jq -e '.blocking == false' verdict/review.json >/dev/null; then
+          if jq -e '.blocking == false and (.findings | all(.blocking | not))' verdict/review.json >/dev/null; then
             echo "No blocking finding."
           else
             echo "::error::The review reported a blocking finding."
@@ -123,4 +123,5 @@ jobs:
           name: claude-review
           path: verdict/review.json
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 7
