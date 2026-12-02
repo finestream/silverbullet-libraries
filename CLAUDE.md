@@ -27,7 +27,7 @@ make release-<lib>  # publish one library
 make release        # publish every library whose version has been bumped
 ```
 
-There is **no automated test suite and no linter** — "testing" means `make test` and exercising the commands by hand inside the SilverBullet UI. Because a library only exists as generated markdown, always `make build` (or `make test`) after editing `src/` and never edit the generated artifacts.
+There is **no automated test suite and no linter** beyond the `test` check (`.github/workflows/test.yml`: `luac5.4 -p` on every fragment, `make build`, `make testspace`) — "testing" means `make test` and exercising the commands by hand inside the SilverBullet UI. Because a library only exists as generated markdown, always `make build` (or `make test`) after editing `src/` and never edit the generated artifacts.
 
 Two things do give a real feedback loop, though:
 
@@ -152,6 +152,12 @@ Its configuration is the `taskTable` section of the `kanboard` key (`Kanboard.vi
 **Proposals are not here.** Change proposals live in the Proposals library of the MCP server (`proposals.list()`, `review:<name>`); Utilities keeps only the health row *Open proposals* (`utilities.proposalRows`), which counts the pages tagged `change-proposal` under `proposals.proposalPrefix` (default `Proposals/`, read from the `proposals` config key) and links each to `review:<name>`. It reads the tag and the folder, not the library's code, so it works whether or not that library is installed.
 
 **A page with conflict markers keeps only its name in the index** (SilverBullet 2.12 skips frontmatter, tags, tasks and links of such a page), which is why the conflict check reads page texts with `space.readPage`.
+
+## Pipeline (GitHub Actions)
+
+An issue or comment by `finestream` that mentions `@claude` starts `claude.yml`: Claude works on a `claude/` branch and opens the pull request with `Refs #n` (never a closing keyword, so the issue stays open). Every pull request gets two required checks (ruleset `main (agents)`): `test` and `claude-review`, which fails on a blocking finding. `pipeline.yml` runs after them: both green, it squash-merges and sets the `Refs` issues to the status *Hand-over*; a failure on a `claude/` branch goes back to Claude on the same branch, at most 3 rounds, then the label `needs-person` and one comment. Branches other than `main`, `claude/**` and `dependabot/**` take pushes only from an admin (ruleset `branches (agents)`).
+
+**No version bump, no tag, no release file in a change** (`RELEASE_*`, `releases/`) unless `finestream` asks for a release; the review treats one as blocking.
 
 ## Conventions
 
