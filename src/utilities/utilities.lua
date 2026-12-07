@@ -1,9 +1,8 @@
 -----------------------------------------------------------------------
 -- Package utilities
 --
--- Space-wide views that belong to no other library: the tag cloud and
--- the health table (health.lua). Pages call utilities.tagCloud() and
--- utilities.health() only.
+-- Space-wide views that belong to no other library: the health table
+-- (health.lua). Pages call utilities.health() only.
 --
 -- Everything is computed from the index when a page is shown; nothing
 -- is stored. Text that comes from the space (page names, tag names,
@@ -163,43 +162,4 @@ end
 function utilities.day(value)
 	if value == nil then return nil end
 	return string.match(tostring(value), "^(%d%d%d%d%-%d%d%-%d%d)")
-end
-
------------------------------------------------------------------------
--- utilities.tagCloud()
---
--- Every tag of the space once, alphabetically, as tag links
--- ([[tag:x|#x]]), for use on a page: ${utilities.tagCloud()}.
---
--- Left out: tags starting with "meta", tags that occur only on pages
--- matching the `exclude` prefixes, and tags whose name could break the
--- link (utilities.safeName).
---
--- The links are markdown in a block widget with the CSS class
--- utilities-tag-cloud. SilverBullet draws a wiki link with a padding
--- and the same negative margin, so links separated by a space touch;
--- the library's space-style block spaces them out through that class,
--- and a space-style block of the space can override it.
---
--- Returns:
---   A block widget with the links ("" when there is no tag).
------------------------------------------------------------------------
-function utilities.tagCloud()
-	local seen, out = {}, {}
-	local tags = query[[from t = index.tag "tag" order by t.name]]
-	for _, t in ipairs(tags) do
-		if not seen[t.name]
-			and not string.startsWith(t.name, "meta")
-			and not utilities.excluded(t.page)
-			and utilities.safeName(t.name) then
-			seen[t.name] = true
-			table.insert(out, "[[tag:" .. t.name .. "|#" .. t.name .. "]]")
-		end
-	end
-	if #out == 0 then return "" end
-	return widget.new {
-		markdown = table.concat(out, " "),
-		display = "block",
-		cssClasses = { "utilities-tag-cloud" }
-	}
 end
