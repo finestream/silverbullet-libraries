@@ -1,7 +1,7 @@
 name: Test
 
-# The required check `test`: every Lua fragment parses, and every library and
-# the test space build.
+# The required check `test`: every Lua fragment parses, every library and the
+# test space build, and the release labels (scripts/release-refs.sh) behave.
 
 on:
   pull_request:
@@ -37,3 +37,6 @@ jobs:
 
       - name: Assemble the test space
         run: make testspace
+
+      - name: Release labels (edge, latest)
+        run: test/release-refs.sh

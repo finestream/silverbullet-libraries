@@ -243,8 +243,10 @@ testspace: all
 # last release. A library whose version is already published is skipped, so
 # releasing all of them never republishes an unchanged one.
 #
-# Each release writes releases/<Page>.md and releases/<Page>.VERSION and tags
-# the commit as <lib>-vX.Y.Z.
+# Each release writes releases/<Page>.md and releases/<Page>.VERSION. Tags are
+# not set here: once the release files are on main, the workflow release.yml
+# tags that commit as <lib>-vX.Y.Z and moves <lib>-edge to it; <lib>-latest
+# moves only with promote-latest.yml (scripts/release-refs.sh).
 ###############################################################################
 
 # Note: the per-library targets below come from pattern rules, and GNU make
@@ -273,9 +275,7 @@ release-%: %
 		cp "$(TEST_BUILD_DIR)/$$f" "$(RELEASE_DIR)/$$f"; \
 	done; \
 	echo "$$ver" > "$(RELEASE_DIR)/$$page.VERSION"; \
-	git tag -a "$*-v$$ver" -m "$$page release $$ver" || \
-		echo "git tag failed (maybe already exists)"; \
-	echo "Published $(RELEASE_DIR)/$$page.md (VERSION=$$ver)"
+	echo "Published $(RELEASE_DIR)/$$page.md (VERSION=$$ver); merged to main, it is tagged $*-v$$ver and $*-edge"
 
 versions: $(addprefix version-,$(LIBRARIES))
 
