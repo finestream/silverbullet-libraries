@@ -95,37 +95,6 @@ function utilities.conflicts()
 end
 
 -----------------------------------------------------------------------
--- utilities.aspiring()
---
--- Links to pages that do not exist, from pages that are not excluded.
---
--- Returns:
---   Rows { missing page, linked from }, one per missing page.
------------------------------------------------------------------------
-function utilities.aspiring()
-	local from, names = {}, {}
-	for _, a in ipairs(query[[from a = index.aspiringPages() order by a.name]]) do
-		if not utilities.excluded(a.page) then
-			if not from[a.name] then
-				from[a.name] = {}
-				table.insert(names, a.name)
-			end
-			from[a.name][a.page] = true
-		end
-	end
-	local rows = {}
-	for _, name in ipairs(names) do
-		local pages = {}
-		for page in pairs(from[name]) do table.insert(pages, page) end
-		table.sort(pages)
-		local links = {}
-		for _, page in ipairs(pages) do table.insert(links, utilities.link(page)) end
-		table.insert(rows, { utilities.link(name), table.concat(links, ", ") })
-	end
-	return rows
-end
-
------------------------------------------------------------------------
 -- utilities.invalidFrontmatter()
 --
 -- Formal pages whose frontmatter fails validation. A page is formal
@@ -446,7 +415,6 @@ end
 utilities.checks = {
 	{ title = "MCP scan: findings", report = "findings" },
 	{ title = "Conflicts", detail = "conflicts", columns = { "Page", "Kind" }, rows = utilities.conflicts },
-	{ title = "Aspiring pages", detail = "aspiring", columns = { "Missing page", "Linked from" }, rows = utilities.aspiring },
 	{ title = "Invalid frontmatter", detail = "frontmatter", columns = { "Page", "Tag", "Error" }, rows = utilities.invalidFrontmatter },
 	{ title = "Status without a schema", detail = "status", columns = { "Page", "status", "Tags" }, rows = utilities.statusWithoutSchema },
 	{ title = "Capitalised Status", detail = "status", columns = { "Page", "Status" }, rows = utilities.capitalisedStatus },
@@ -520,7 +488,7 @@ end
 -----------------------------------------------------------------------
 -- Virtual page: the detail of a health check
 --
--- Pattern: health:<detail>, e.g. health:aspiring
+-- Pattern: health:<detail>, e.g. health:conflicts
 -----------------------------------------------------------------------
 virtualPage.define {
 	pattern = "health:(.+)",
