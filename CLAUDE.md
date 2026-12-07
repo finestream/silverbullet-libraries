@@ -8,7 +8,7 @@ A collection of [SilverBullet](https://silverbullet.md) libraries written in Spa
 
 **The Proposals library is not built here.** `REPO.md` lists it with a `#meta/library/remote` block whose `uri` is `library/Proposals.md` on `main` of `finestream/silverbullet-mcp-server`, where it is built and versioned with the server (the server refuses its proposal tools unless the installed page has the server's version). So *Library: Update* offers it like the others; there is no `src/` for it, no `RELEASE_*` and no entry in the Makefile.
 
-Users install from `REPO.md` (the repository index, consumed as a raw GitHub URL), which lists one `#meta/library/remote` block per library pointing at `releases/<Page>.md` on the tag `<lib>-latest`.
+Users install from `REPO.md` (the repository index, consumed as a raw GitHub URL), which lists one `#meta/library/remote` block per library pointing at `releases/<Page>.md`.
 
 ## Build / test / release
 
@@ -27,7 +27,7 @@ make release-<lib>  # publish one library
 make release        # publish every library whose version has been bumped
 ```
 
-There is **no automated test suite and no linter** beyond the `test` check (`.github/workflows/test.yml`: `luac5.4 -p` on every fragment, `make build`, `make testspace`, `test/release-refs.sh`) — "testing" means `make test` and exercising the commands by hand inside the SilverBullet UI. Because a library only exists as generated markdown, always `make build` (or `make test`) after editing `src/` and never edit the generated artifacts.
+There is **no automated test suite and no linter** beyond the `test` check (`.github/workflows/test.yml`: `luac5.4 -p` on every fragment, `make build`, `make testspace`) — "testing" means `make test` and exercising the commands by hand inside the SilverBullet UI. Because a library only exists as generated markdown, always `make build` (or `make test`) after editing `src/` and never edit the generated artifacts.
 
 Two things do give a real feedback loop, though:
 
@@ -48,11 +48,11 @@ Two things do give a real feedback loop, though:
   - **Asserting on a returned widget table proves nothing about the page.** A widget can be perfectly well-formed and still not render. Navigate to a page and query the real DOM (`js.window.document.querySelectorAll(...)`), and check `img.complete` / `img.naturalWidth` to prove images actually loaded. CodeMirror virtualizes the viewport, so only widgets in view exist in the DOM — scroll `.cm-scroller` to reach the rest, and don't read "0 found" as "broken".
   - **The cursor hides a widget.** Right after `editor.navigate` the cursor sits at position 0, so a directive on the first line renders as its own source instead of as a widget. Put text above the directive in test pages.
 
-**Libraries are versioned and released independently.** Each keeps its own `RELEASE_MAJOR`/`RELEASE_MINOR`/`RELEASE_PATCH` in `src/<lib>/`, and `make release-<lib>` writes `releases/<Page>.md` + `releases/<Page>.VERSION`; after the merge, `.github/workflows/release.yml` tags the commit that holds them `<lib>-vX.Y.Z` and moves `<lib>-edge` there. `<lib>-latest`, which `REPO.md` points at, moves only with `.github/workflows/promote-latest.yml` (`scripts/release-refs.sh`). A library whose version is already published is skipped with a message (so `make release` republishes nothing), which means the bump has to come first.
+**Libraries are versioned and released independently.** Each keeps its own `RELEASE_MAJOR`/`RELEASE_MINOR`/`RELEASE_PATCH` in `src/<lib>/`, and `make release-<lib>` writes `releases/<Page>.md` + `releases/<Page>.VERSION` and tags `<lib>-vX.Y.Z`. A library whose version is already published is skipped with a message (so `make release` republishes nothing), which means the bump has to come first.
 
 ### Adding a library
 
-Create `src/<lib>/` with `frontmatter.md`, a docs page, one or more `.lua` files, and the three `RELEASE_*` files (start at `0.1.0`); then in the Makefile add `<lib>` to `LIBRARIES` and define `<lib>_PAGE`, `<lib>_DOCS` and `<lib>_LUA` (the `_DOCS`/`_LUA` order *is* the concatenation order). A library that ships extra pages or files (page templates, plugs) lists them in `<lib>_FILES` (paths relative to `src/<lib>/`, no spaces, since make splits on them) *and* under `files:` in its frontmatter: the build copies them next to the page, and SilverBullet installs them next to the library page in the space (`Library/Finestream/<path>`). Finally add the library to `REPO.md` (its `uri` on the tag `<lib>-latest`), to `README.md` and to the `library` options of `.github/workflows/promote-latest.yml`. Everything else — build, testspace copy, release, bump, version — is generic.
+Create `src/<lib>/` with `frontmatter.md`, a docs page, one or more `.lua` files, and the three `RELEASE_*` files (start at `0.1.0`); then in the Makefile add `<lib>` to `LIBRARIES` and define `<lib>_PAGE`, `<lib>_DOCS` and `<lib>_LUA` (the `_DOCS`/`_LUA` order *is* the concatenation order). A library that ships extra pages or files (page templates, plugs) lists them in `<lib>_FILES` (paths relative to `src/<lib>/`, no spaces, since make splits on them) *and* under `files:` in its frontmatter: the build copies them next to the page, and SilverBullet installs them next to the library page in the space (`Library/Finestream/<path>`). Finally add the library to `REPO.md` and `README.md`. Everything else — build, testspace copy, release, bump, version — is generic.
 
 ### Generated files — do not edit
 
@@ -133,7 +133,7 @@ Its configuration is the `taskTable` section of the `kanboard` key (`Kanboard.vi
 
 **The page name** is `ITAM`. SilverBullet refuses an install with `Page already exists` if `Library/Finestream/<Page>` is present anywhere in the space, in any case, also as the end of a longer path such as `Archive/library/finestream/<Page>`: `space.pageExists` uses `resolvePath` (`plug-api/lib/resolve_path.ts`), which matches by a case-insensitive suffix. The same applies to every library. The templates sit in a folder named after the library, so that `releases/` and `Library/Finestream/` stay per library.
 
-**Tags** are set on the commit that holds the release files, by `release.yml` after the merge; nobody tags by hand.
+**Tags** are set on the commit that holds the release files: `make release-<lib>` tags `HEAD`, which is the commit before them, so after the merge the tag is set again on the merge commit and only then pushed.
 
 ## Utilities architecture
 
