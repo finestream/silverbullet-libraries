@@ -167,6 +167,87 @@ function ITAM.config()
 end
 
 -----------------------------------------------------------------------
+-- ITAM.areaNames()
+--
+-- The configured areas as a list of names: an entry of `dr.areas` is a
+-- name or a table `{ name, <role> = "@a @b", ... }`
+-----------------------------------------------------------------------
+function ITAM.areaNames()
+	local out = {}
+	for _, entry in ipairs(ITAM.config().dr.areas) do
+		if type(entry) == "table" then
+			if entry.name ~= nil then table.insert(out, tostring(entry.name)) end
+		else
+			table.insert(out, tostring(entry))
+		end
+	end
+	return out
+end
+
+-----------------------------------------------------------------------
+-- ITAM.identities(value)
+--
+-- People as a list of names without the "@": one `@name`, several
+-- separated by spaces or commas, or a list of those. The case is kept
+-- (compare with ITAM.sameIdentity).
+-----------------------------------------------------------------------
+function ITAM.identities(value)
+	local out = {}
+	local function add(text)
+		for part in string.gmatch(tostring(text), "[^,%s]+") do
+			local bare = string.gsub(part, "^@", "")
+			if bare ~= "" then table.insert(out, bare) end
+		end
+	end
+	if type(value) == "table" then
+		for _, entry in ipairs(value) do add(entry) end
+	elseif value ~= nil then
+		add(value)
+	end
+	return out
+end
+
+-----------------------------------------------------------------------
+-- ITAM.sameIdentity(a, b)
+--
+-- Two names are the same person: the "@" and the case do not count
+-----------------------------------------------------------------------
+function ITAM.sameIdentity(a, b)
+	if a == nil or b == nil then return false end
+	local x = string.gsub(tostring(a), "^@", "")
+	local y = string.gsub(tostring(b), "^@", "")
+	return string.lower(x) == string.lower(y)
+end
+
+-----------------------------------------------------------------------
+-- ITAM.areaRole(fm, role)
+--
+-- The people of `role` that the areas of a decision give: the union,
+-- without duplicates, of the `role` of every area of `fm.area` that is
+-- configured as a table
+--
+-- Returns: a list of names without "@"
+-----------------------------------------------------------------------
+function ITAM.areaRole(fm, role)
+	local out = {}
+	local entries = ITAM.config().dr.areas
+	for _, area in ipairs(ITAM.list(fm.area)) do
+		for _, entry in ipairs(entries) do
+			if type(entry) == "table" and tostring(entry.name) == tostring(area) then
+				for _, name in ipairs(ITAM.identities(entry[role])) do
+					local seen = false
+					for _, known in ipairs(out) do
+						if ITAM.sameIdentity(known, name) then seen = true end
+					end
+					if not seen then table.insert(out, name) end
+				end
+			end
+		end
+	end
+	return out
+end
+
+-----------------------------------------------------------------------
 -- ITAM.pagePrefix()
 --
 -- Where the page templates create pages, e.g. "Computer/"
@@ -417,7 +498,7 @@ function ITAM.hint(what)
 	if what == "sites" then
 		values = ITAM.config().sites
 	elseif what == "areas" then
-		values = ITAM.config().dr.areas
+		values = ITAM.areaNames()
 	else
 		values = ITAM.typesOf(what)
 	end

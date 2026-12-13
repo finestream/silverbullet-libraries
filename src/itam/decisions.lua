@@ -97,7 +97,7 @@ local drSpec = {
 				anyOf = { schema.array("string"), schema.null() },
 				description = "Who is informed when the decision comes into force (identities); defaults from dr.informed.",
 			},
-			area = oneOrMore(drConfig.areas),
+			area = oneOrMore(ITAM.areaNames()),
 			supersedes = {
 				anyOf = { schema.array("string"), schema.null() },
 				description = "The decision(s) this one supersedes, as page links. The inverse is a backlink."
@@ -120,7 +120,7 @@ local drSpec = {
 		if o.version ~= nil and (type(o.version) ~= "number" or o.version < 1 or o.version ~= math.floor(o.version)) then
 			return "version must be a whole number of 1 or more"
 		end
-		local areas = ITAM.config().dr.areas
+		local areas = ITAM.areaNames()
 		if not ITAM.allOf(o.area, areas) then
 			return "area must be one of " .. table.concat(areas, ", ")
 		end
