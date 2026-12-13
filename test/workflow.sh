@@ -635,15 +635,13 @@ check(not string.find(ITAM.bar.render("Decision/Drafts/NoSuchPage").outerHTML, "
 clean("Qd")
 '
 
-case_ "question: Discard restores the text sealed after a vote; bar runs and reloads do not ask" '
+case_ "typing: a page in approval gets its sealed text back; bar runs and reloads do not call invoke" '
 ITAM.bar.quiet = true
-local ask0 = ITAM.bar.ask
-local asked, offered = 0, nil
-ITAM.bar.ask = function(options)
+local invoke0 = ITAM.bar.invoke
+local asked = 0
+ITAM.bar.invoke = function(...)
 	asked = asked + 1
-	offered = {}
-	for _, o in ipairs(options) do table.insert(offered, o.name) end
-	return { name = "Discard" }
+	return invoke0(...)
 end
 local function pause(ms)
 	js.window.eval("new Promise(function (r) { setTimeout(r, " .. ms .. "); })")
@@ -675,16 +673,15 @@ check(string.find(sealed, "approvals", 1, true), "the vote is in the open page")
 editor.replaceRange(#sealed, #sealed, "TYPED")
 check(ITAM.bar.needsQuestion(name, editor.getText()), "a change asks")
 ITAM.bar.modified()
-eq(asked, 1, "the question was asked once")
-eq(table.concat(offered or {}, ","), "Discard", "a page in approval gets Discard only")
-eq(editor.getText(), sealed, "Discard puts back the text as sealed after the vote")
+eq(asked, 0, "no draft-making transition from proposed: invoke is not called")
+eq(editor.getText(), sealed, "the text as sealed after the vote is back")
 eq(ITAM.sealState(name), "sealed", "sealed again")
 -- SilverBullet reloads the page with a text that has been sealed elsewhere: no question
 local reloaded = sealed .. "ELSEWHERE"
 editor.replaceRange(#sealed, #sealed, "ELSEWHERE")
 ITAM.seal(name)
 ITAM.bar.modified()
-eq(asked, 1, "a reloaded sealed text does not ask")
+eq(asked, 0, "a reloaded sealed text does not call invoke")
 eq(ITAM.bar.kept().text, editor.getText(), "and becomes the text in memory")
 -- a transition from the bar does not ask
 local other = "Decision/Drafts/Qb"
@@ -696,9 +693,9 @@ ITAM.bar.load(other)
 ok, why = ITAM.bar.invoke(other, "approve")
 check(ok, "approve from the bar: " .. tostring(why))
 ITAM.bar.modified()
-eq(asked, 1, "a transition from the bar does not ask")
+eq(asked, 1, "after the bar run (one call) the handler calls invoke no more")
 eq(ITAM.bar.kept().text, editor.getText(), "the text in memory follows the run")
-ITAM.bar.ask = ask0
+ITAM.bar.invoke = invoke0
 ITAM.bar.quiet = false
 clean("Qa")
 clean("Qb")
@@ -823,28 +820,39 @@ for _, which in ipairs({ "modify", "retire" }) do
 	local b = blocked[which]
 	check(b and not b.ok and not b.hidden, which .. " is blocked, not hidden")
 	check(b and string.find(b.reason or "", "make the change there, or delete the draft first", 1, true), which .. " reason says what to do: " .. tostring(b and b.reason))
-	eq(b and b.offer and b.offer.name, "Open the draft", which .. " offer")
+	eq(b and b.offer and b.offer.name, "Continue working on version 1", which .. " offer")
 	eq(b and b.offer and b.offer.page, "Decision/Drafts/Pk", which .. " offer names the draft")
 end
 local html = ITAM.bar.render(name).outerHTML
-check(string.find(html, "modify", 1, true) and not string.find(html, "disabled", 1, true), "blocked buttons are drawn, not disabled: " .. html)
--- a click on blocked modify: the picker, the offer opens the draft, nothing is written
+check(not string.find(html, "disabled", 1, true), "blocked buttons are drawn, not disabled: " .. html)
+check(string.find(html, "Continue working on version 1", 1, true), "the offer is the button: " .. html)
+check(blocked.modify.asOffer and not blocked.retire.asOffer, "only the first of two offering the same page is the offer button")
+local model = ITAM.bar.model(name)
+local mbuttons = {}
+for _, b in ipairs(model.buttons) do mbuttons[b.name] = b end
+check(mbuttons.modify and mbuttons.modify.asOffer, "the bar model: modify is the offer button")
+check(mbuttons.retire and not mbuttons.retire.asOffer and not mbuttons.retire.ok, "the bar model: retire is blocked, muted")
+check(string.find(html, "opacity:0.5", 1, true), "retire is muted")
+check(not string.find(html, "danger", 1, true), "no danger style on the bar")
+-- a click on the offer button (modify): opens the draft, nothing is written, no picker
 local seen, went = nil, nil
 ITAM.bar.go = function(page) went = page end
-ITAM.bar.pick = function(s) seen = s return { name = "Open the draft" } end
+ITAM.bar.pick = function(s) seen = s return { name = "Cancel" } end
 local textBefore, sealsBefore = get(name), yaml.stringify(ITAM.io.readSeals())
 ok, why = ITAM.bar.invoke(name, "modify")
 check(not ok, "blocked modify does not run")
-eq(seen and seen.label, "modify is not possible yet", "the label of the blocked picker")
-check(seen and string.find(seen.help or "", "open as a draft", 1, true), "the help text is the reason")
-eq(seen and seen.options[1].name, "Open the draft", "the offer comes first")
-eq(seen and seen.options[2].name, "Cancel", "then Cancel")
+eq(seen, nil, "no picker for the offer button")
 eq(went, "Decision/Drafts/Pk", "ITAM.bar.go gets the draft")
 eq(get(name), textBefore, "nothing written to the page")
 eq(yaml.stringify(ITAM.io.readSeals()), sealsBefore, "nothing written to the seals")
+-- a click on muted retire: the blocked picker, offer first, then Cancel
 went = nil
-ITAM.bar.pick = function(s) return { name = "Cancel" } end
-ITAM.bar.invoke(name, "modify")
+ITAM.bar.pick = function(s) seen = s return { name = "Cancel" } end
+ITAM.bar.invoke(name, "retire")
+eq(seen and seen.label, "retire is not possible yet", "the label of the blocked picker")
+check(seen and string.find(seen.help or "", "open as a draft", 1, true), "the help text is the reason")
+eq(seen and seen.options[1].name, "Continue working on version 1", "the offer comes first")
+eq(seen and seen.options[2].name, "Cancel", "then Cancel")
 eq(went, nil, "Cancel: nothing happens")
 clean("Pk")
 -- a state condition first and a person condition second, the person condition failing: hidden
@@ -867,7 +875,7 @@ e = plain({ function(ctx) return false, "Do X first.", { offer = { name = "Open 
 check(e and not e.ok and not e.hidden, "a custom offer is blocked, not hidden")
 eq(e and e.offer and e.offer.name, "Open X", "the custom offer")
 eq(e and e.offer and e.offer.page, "X", "the custom offer page")
--- the first-change question shows the offer of a custom condition (twice the same page: once)
+-- typing runs the button code: the draft-making transition is blocked by a custom offer, typing opens the offer
 local offering = function(ctx) return false, "Do X first.", { offer = { name = "Open X", page = "X" } } end
 local ofwf = { states = { a = { sealed = true }, b = {} }, transitions = {
 	{ name = "change", from = "a", to = "b", when = { offering } },
@@ -875,16 +883,10 @@ local ofwf = { states = { a = { sealed = true }, b = {} }, transitions = {
 } }
 check(#ITAM.useWorkflow(ofwf).errors == 0, "offer workflow is valid")
 put("Decision/Drafts/Pk", "---\ntags: dr\nstatus: a\n---\nBody\n")
-local choiceNames, choiceKinds, choicePage = {}, {}, nil
-for _, c in ipairs(ITAM.bar.choices("Decision/Drafts/Pk")) do
-	table.insert(choiceNames, c.name)
-	table.insert(choiceKinds, c.kind)
-	if c.kind == "offer" then choicePage = c.page end
-end
+eq(ITAM.bar.draftMaking(get("Decision/Drafts/Pk")).name, "change", "the first manual transition to an unsealed state")
+local offerEntries = ITAM.available("Decision/Drafts/Pk")
+check(offerEntries[1].asOffer and not offerEntries[2].asOffer, "the same page offered twice: one offer button")
 wipe("Decision/Drafts/Pk")
-eq(table.concat(choiceNames, ","), "Open X,Discard", "the question shows the custom offer once, then Discard")
-eq(table.concat(choiceKinds, ","), "offer,discard", "the offer is of kind offer")
-eq(choicePage, "X", "the offer names its page")
 -- destructive: always asks, the marks, the check, the bar style, escaping
 local function dvariant(confirm)
 	local wf = { states = { a = {}, b = {} }, transitions = { { name = "go", from = "a", to = "b", destructive = true, confirm = confirm } } }
@@ -899,17 +901,18 @@ end
 local q, d, bhtml = dvariant(nil)
 eq(q, "go \"Pk\"?", "destructive without confirm: the generic question")
 eq(d, true, "destructive is reported")
-check(string.find(bhtml, "--danger-color", 1, true), "the destructive button has the danger colour")
+check(not string.find(bhtml, "danger", 1, true), "the destructive button has no danger style")
 eq(dvariant("Sure?"), "Sure?", "destructive with a string: that text")
 eq(dvariant(function(ctx) return nil end), "go \"Pk\"?", "destructive with a function returning nil: the generic question")
 local dspec = ITAM.bar.confirmOptions("Q?", "Decision/Approved/Pk", "go", true)
-eq(string.sub(dspec.label, 1, 2), "⚠ ", "destructive label starts with the warning sign")
+check(not string.find(dspec.label, "⚠", 1, true), "destructive: the label has no warning sign")
 eq(dspec.options[1].name, "Cancel", "destructive: Cancel first")
 check(dspec.options[1].orderId < dspec.options[2].orderId, "destructive: Cancel has the lower orderId")
-eq(dspec.options[2].hint, "destructive", "destructive chip")
-eq(dspec.options[2].cssClass, "sb-in-danger", "destructive class")
+eq(dspec.options[2].name, "go", "destructive: the name stays the transition")
+eq(dspec.options[2].prefix, "⚠ ", "destructive: the option has the prefix")
+check(dspec.options[2].hint == nil and dspec.options[2].cssClass == nil, "destructive: no chip, no class")
 local plainSpec = ITAM.bar.confirmOptions("Q?", "Decision/Approved/Pk", "go")
-check(plainSpec.options[2].hint == nil and plainSpec.options[2].cssClass == nil and string.sub(plainSpec.label, 1, 1) ~= "⚠", "a plain transition has no marks")
+check(plainSpec.options[2].prefix == nil, "a plain transition has no prefix")
 local _, _, phtml = (function()
 	local wf = { states = { a = {}, b = {} }, transitions = { { name = "go", from = "a", to = "b" } } }
 	ITAM.useWorkflow(wf)
@@ -918,7 +921,7 @@ local _, _, phtml = (function()
 	wipe("Decision/Drafts/Pk")
 	return nil, nil, h
 end)()
-check(string.find(phtml, "go", 1, true) and not string.find(phtml, "--danger-color", 1, true), "a plain button has no danger colour")
+check(string.find(phtml, "go", 1, true) and not string.find(phtml, "danger", 1, true), "a plain button has no danger style")
 eq(ITAM.bar.confirmOptions("a <b>x</b> & y", "P", "go").help, "a &lt;b&gt;x&lt;/b&gt; &amp; y", "the confirm help text is escaped")
 eq(ITAM.bar.blockedOptions({ name = "go", reason = "open as <b>X</b>" }).help, "open as &lt;b&gt;X&lt;/b&gt;", "the blocked help text is escaped")
 -- Cancel on the default retire: nothing runs
@@ -931,8 +934,7 @@ local rseen = nil
 ITAM.bar.pick = function(s) rseen = s return { name = "Cancel" } end
 local rok = ITAM.bar.invoke(rname, "retire")
 check(not rok and get(rname) ~= nil and yaml.stringify(ITAM.io.readSeals()) == rs, "destructive retire: Cancel writes nothing")
-check(rseen and string.sub(rseen.label, 1, 2) == "⚠ " and rseen.options[2].hint == "destructive", "retire is destructive")
-check(string.find(ITAM.bar.render(rname).outerHTML, "--danger-color", 1, true), "the retire button has the danger colour")
+check(rseen and rseen.options[2].name == "retire" and rseen.options[2].prefix == "⚠ " and not string.find(rseen.label, "⚠", 1, true), "retire is destructive: prefix on its option")
 -- the check
 local function errors(wf) return table.concat(ITAM.checkWorkflow(wf).errors, "|") end
 local st = { a = {}, b = {} }
@@ -945,11 +947,17 @@ ITAM.bar.quiet = false
 clean("Pk")
 '
 
-case_ "question: Open the draft, and Modify moves the change to the draft" '
+case_ "typing: the first change calls invoke with the draft-making transition" '
 ITAM.bar.quiet = true
 local went = nil
-local go0 = ITAM.bar.go
+local go0, invoke0, confirm0 = ITAM.bar.go, ITAM.bar.invoke, ITAM.bar.confirm
 ITAM.bar.go = function(page) went = page end
+local calls, question, answer = {}, nil, false
+ITAM.bar.invoke = function(n, t, opts)
+	table.insert(calls, { name = n, transition = t, change = opts and opts.change })
+	return invoke0(n, t, opts)
+end
+ITAM.bar.confirm = function(q) question = q return answer end
 local function pause(ms)
 	js.window.eval("new Promise(function (r) { setTimeout(r, " .. ms .. "); })")
 end
@@ -974,28 +982,38 @@ ITAM.bar.load(name)
 check(ITAM.bar.kept() and ITAM.bar.kept().verified, "kept")
 local text = editor.getText()
 editor.replaceRange(#text, #text, "CHANGE\n")
-local list = ITAM.bar.choices(name)
-local names = {}
-for _, c in ipairs(list) do table.insert(names, c.name) end
-eq(table.concat(names, ","), "Open the draft,Discard", "a draft blocks modify: Open the draft next to Discard")
-local ok, why = ITAM.bar.choose(name, list[1])
-check(ok, "open the draft: " .. tostring(why))
-eq(went, "Decision/Drafts/Qc", "the draft is opened")
+local draftBefore = get("Decision/Drafts/Qc")
+ITAM.bar.modified()
+eq(#calls, 1, "the first change calls invoke once")
+eq(calls[1] and calls[1].transition, "modify", "with the draft-making transition")
+check(calls[1] and calls[1].change and string.find(calls[1].change, "CHANGE", 1, true), "with the change")
+eq(went, "Decision/Drafts/Qc", "the draft is opened (the offer button)")
+eq(question, nil, "no confirmation for a blocked transition")
 eq(editor.getText(), base, "the page has its sealed text back")
--- without the draft, Modify is offered and takes the change along
+eq(get("Decision/Drafts/Qc"), draftBefore, "nothing is written to the draft")
+-- without the draft, modify asks (version 3 -> 4); Cancel puts the sealed text back
 wipe("Decision/Drafts/Qc")
-went = nil
+went, calls = nil, {}
+ITAM.bar.load(name)
 text = editor.getText()
 local at = string.find(text, "status: accepted", 1, true) - 1
 editor.replaceRange(at, at, "note: hello\n")
 text = editor.getText()
 editor.replaceRange(#text, #text, "CHANGE\n")
-list = ITAM.bar.choices(name)
-names = {}
-for _, c in ipairs(list) do table.insert(names, c.name) end
-eq(table.concat(names, ","), "modify,Discard", "modify and Discard")
-ok, why = ITAM.bar.choose(name, list[1])
-check(ok, "modify: " .. tostring(why))
+ITAM.bar.modified()
+eq(question, "Start version 4 as a draft? This version stays in force.", "modify asks with the next version")
+eq(editor.getText(), base, "Cancel: the sealed text is back")
+eq(get("Decision/Drafts/Qc"), nil, "Cancel: there is no draft")
+eq(went, nil, "Cancel: the editor stays")
+-- the same change, modify picked: the draft holds the change
+answer = true
+ITAM.bar.load(name)
+text = editor.getText()
+at = string.find(text, "status: accepted", 1, true) - 1
+editor.replaceRange(at, at, "note: hello\n")
+text = editor.getText()
+editor.replaceRange(#text, #text, "CHANGE\n")
+ITAM.bar.modified()
 eq(went, "Decision/Drafts/Qc", "the new draft is opened")
 local draft = get("Decision/Drafts/Qc")
 check(draft ~= nil, "the draft exists")
@@ -1008,7 +1026,21 @@ if draft then
 end
 eq(editor.getText(), base, "the sealed page has its text back")
 eq(ITAM.sealState(name), "sealed", "and is still sealed")
-ITAM.bar.go = go0
+-- modify hidden for the person (owner and deciders are bob): the sealed text is back, no draft
+clean("Qc")
+local others = string.gsub(base, "@" .. ME, "@bob")
+put(name, others)
+ITAM.seal(name)
+open(name)
+ITAM.bar.load(name)
+local sealedOthers = editor.getText()
+went, calls = nil, {}
+editor.replaceRange(#sealedOthers, #sealedOthers, "CHANGE\n")
+ITAM.bar.modified()
+eq(#calls, 1, "hidden: invoke is called")
+eq(editor.getText(), sealedOthers, "hidden: the sealed text is back")
+eq(get("Decision/Drafts/Qc"), nil, "hidden: no draft")
+ITAM.bar.go, ITAM.bar.invoke, ITAM.bar.confirm = go0, invoke0, confirm0
 ITAM.bar.quiet = false
 clean("Qc")
 '

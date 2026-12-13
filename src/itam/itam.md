@@ -242,40 +242,47 @@ a decision in `Decision/Drafts/`, `Decision/Approved/` and `Decision/Archive/`.
   takes Enter: the label is `retire "Offsite backups"?`, the help text the
   question, and the options are **Cancel** (highlighted, so Enter cancels) and
   the transition's name. Escape cancels; Cancel runs nothing and writes nothing.
-  `ITAM.run` and the first-change question never ask. The default workflow asks
-  before **retire**:
-  `confirm = "Retire this decision? It leaves force and moves to the archive."`.
-  A `confirm` that is not `true`, `false`, a string or a function, or that is on
-  an automatic transition, refuses the workflow.
+  `ITAM.run` itself never asks. The default workflow asks before **retire**
+  (`confirm = "Retire this decision? It leaves force and moves to the archive."`)
+  and before **modify** (`Start version 3 as a draft? This version stays in force.`,
+  from the page's `version`). A `confirm` that is not `true`, `false`, a string
+  or a function, or that is on an automatic transition, refuses the workflow.
 - A manual transition may be `destructive = true` (the name follows
-  SilverBullet's `editor.confirm(message, { destructive = true })`). It **always**
-  asks: with its `confirm` text when one is set, otherwise with the generic
-  `retire "Offsite backups"?`, also when a `confirm` function returns nil. The
-  picker marks it: the label starts with `⚠`, the transition's option carries the
-  chip `destructive` and is drawn in the danger colour; **Cancel** stays first
-  and highlighted. The bar button has the danger colour too (muted as well when
-  blocked). The help text of the picker is HTML, so ITAM escapes `&`, `<` and `>`
-  in it. The default workflow marks **retire**. A `destructive` that is not a
-  boolean, that is on an automatic transition, or that comes with
-  `confirm = false` refuses the workflow.
+  SilverBullet's `editor.confirm(message, { destructive = true })`, and means
+  no more than its red OK: the transition's option). It **always** asks: with
+  its `confirm` text when one is set, otherwise with the generic
+  `retire "Offsite backups"?`, also when a `confirm` function returns nil. In the
+  picker the options are **Cancel** (first, highlighted) and the transition; the
+  option of a destructive one is shown as `⚠ retire` (the `prefix` of the option,
+  its name stays `retire`). The help text of the picker is HTML, so ITAM escapes
+  `&`, `<` and `>` in it. The default workflow marks **retire**. A
+  `destructive` that is not a boolean, that is on an automatic transition, or
+  that comes with `confirm = false` refuses the workflow.
 - A condition is `function(ctx) -> ok, reason, info`. The reason says what to
   do, not only what is wrong. `info` is optional: `{ person = true }` means the
   condition is about the person (who they are, what they already did), not about
   the decision (`isOwner`, `isIn`, `isOwnerOr` and `notYetVoted` say so);
-  `{ offer = { name = "Open the draft", page = "Decision/Drafts/X" } }` is
-  something the person can do instead (`noOpenDraft` offers its draft,
+  `{ offer = { name = "Open X", page = "Decision/Drafts/X" } }` is something the
+  person can do instead (`noOpenDraft` offers *Continue working on version 2*,
+  or *Continue working on the next version* when the draft has no version;
   `noPageInForce` the page in force). The bar evaluates **all** conditions of a
   manual transition: if a failing one says `person`, the transition is
   **hidden**, whatever the order (someone who is neither owner nor decider sees
   no modify or retire, and no vote buttons once they have voted; the progress
-  stays); otherwise it is shown **blocked**: muted, its tooltip the reason, and
-  a click, or the command `ITAM: <transition>`, opens a picker titled
-  `<transition> is not possible yet` with the reason as help text and the offer
-  (highlighted) and **Cancel** as options. A command for a transition that is
-  hidden for the person refuses with its reason in a notification.
+  stays); otherwise it is shown **blocked**. A blocked transition with an offer
+  is drawn as a normal button labelled with the offer's name, the reason as its
+  tooltip, and a click opens the offer's page and writes nothing; if several
+  blocked transitions offer the same page only the first is that button. Any
+  other blocked one is muted (reason as tooltip), and a click opens a picker
+  titled `<transition> is not possible yet` with the reason as help text and the
+  offer (highlighted) and **Cancel** as options. On a decision in force with an
+  open draft v2 the bar shows **Continue working on version 2** and a muted
+  **retire**. The command `ITAM: <transition>` does exactly what the button
+  does; one hidden for the person refuses with its reason in a notification.
   `ITAM.available(page)` returns `name`, `to`, `ok`, `reason`, `hidden`,
-  `offer`, `destructive` and, for an `ok` transition, `question` (what is asked
-  before it runs, or nil), so the conditions are evaluated once per click.
+  `offer`, `asOffer`, `destructive` and, for an `ok` transition, `question` (what
+  is asked before it runs, or nil), so the conditions are evaluated once per
+  click.
 - A vote counts only for the `version` and the text (without `approvals`) it was
   cast on. `version` is a whole number of 1 or more, missing counts as 1.
 - A state has the properties `dot`, `active`, `provisional`, `sealed` and
@@ -333,44 +340,45 @@ since sealed, ✎ not sealed), the votes so far ("2 of 3 voted", counted for the
 role of the quorum/majority/allVoted condition of the state), the people of every
 role the workflow names (so after `resolve` the exact deciders), and one button
 per manual transition. A transition that is about the person (see the
-conditions above) is not drawn for someone it does not concern; one that is
-not possible yet is drawn muted with the reason as its tooltip, and a click
-offers what to do instead (for **modify** with an open draft: *Open the
-draft*). Every manual transition is also a command, `ITAM: <transition name>`,
-which refuses with the reason when it is hidden for the person and opens the
-same picker when it is blocked. A transition started from the bar or a
-command does not ask the question below; when it ends on another page (a new
-draft, a page moved to another folder) the editor goes there.
+conditions above) is not drawn for someone it does not concern; a blocked one
+with an offer is the offer's button (*Continue working on version 2*), any
+other blocked one is drawn muted with the reason as its tooltip and a click
+opens a picker. Every manual transition is also a command,
+`ITAM: <transition name>`, which does what the button does. When a transition
+ends on another page (a new draft, a page moved to another folder) the editor
+goes there.
 
-The first change to a page in a sealed state asks. When the page is loaded ITAM
-keeps its text in memory if it matches its seal (otherwise the bar shows ⚠ and no
-question is asked, as there is no verified text to put back). On the first
-change, whether typed, from a checkbox or from the frontmatter form,
-`editor.filterBox` offers:
+**Typing on a sealed page is the same action as the modify button** and runs the
+same code (`ITAM.bar.invoke`). When the page is loaded ITAM keeps its text in
+memory if it matches its seal (otherwise the bar shows ⚠ and nothing happens, as
+there is no verified text to put back). On the first change, whether typed, from
+a checkbox or from the frontmatter form, the page gets that text back and ITAM
+invokes the page's *draft-making transition*, the first manual transition from
+its state, in the order of the workflow, whose target state is not sealed (in the
+default workflow **modify**), with the change. What follows is what the button
+does:
 
-- each manual transition available to you whose target state is not sealed (in
-  the default workflow **modify**): the change moves to the new draft, and this
-  page gets the text kept in memory back. If the transition is refused the
-  change is put back;
-- what the failing conditions of such blocked transitions **offer** (each page
-  once), when there is no transition to move the change with: in the default
-  workflow **Open the draft** (`noOpenDraft`, a draft of the decision exists);
-  a condition of your own can offer something too. The page gets its text back
-  and the offered page opens; the change is not kept, make it there;
-- **Discard** (also Escape): the text kept in memory is put back.
+- allowed: its confirmation (modify asks *Start version 3 as a draft? This
+  version stays in force.*; **Cancel** is first, so Enter cancels). When the
+  transition is picked it runs, the change goes into the new draft (the new body
+  plus every frontmatter key that differs except `status`, `version` and
+  `approvals`; comments inside a changed frontmatter do not carry over) and the
+  editor opens the draft; the sealed page keeps its text. Cancel or Escape: the
+  sealed text stays back. A refused run puts the change back;
+- blocked with an offer (an open draft): the editor opens the offer's page, the
+  change is not kept, and a notification says why;
+- blocked without an offer: the blocked picker, the sealed text stays back;
+- hidden for the person: refused with the reason in a notification, the sealed
+  text stays back;
+- no such transition (a page in `proposed` or in an archive state): the sealed
+  text is put back with a notification that the page is sealed in that state. A
+  change during approval goes through **requestChanges**.
 
-A page in `proposed` or in an archive state has no manual transition to a state
-that is not sealed, so it gets **Discard** only: it is read-only in the editor. A
-change during approval goes through **requestChanges**, which makes a new
-version of the draft. After a run that changes or re-seals the open page (a vote)
-the text kept in memory becomes the new sealed text, so **Discard** restores the
-version as it is now. No question is asked while ITAM changes pages, and none
-when SilverBullet reloads a page whose new text is its seal (changed by a run
-elsewhere). The change is moved to the draft as the new body plus every
-frontmatter key that differs except `status`, `version` and `approvals`;
-comments inside a changed frontmatter do not carry over. The dialog and the
-page-top view depend on SilverBullet 3.0.1's `editor.filterBox`, `event.listen`
-and `view.define`.
+After a run that changes or re-seals the open page (a vote) the text kept in
+memory becomes the new sealed text. Nothing happens while ITAM changes pages, and
+none when SilverBullet reloads a page whose new text is its seal (changed by a run
+elsewhere). The pickers and the page-top view depend on SilverBullet 3.0.1's
+`editor.filterBox`, `event.listen` and `view.define`.
 
 #### the detection page
 

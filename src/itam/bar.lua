@@ -1,5 +1,5 @@
 -----------------------------------------------------------------------
--- The decision bar, the first-change question and the commands
+-- The decision bar, the first change to a sealed page and the commands
 --
 -- Active only while a workflow is in use (`itam.dr.workflow`); without
 -- one nothing is defined and no event is listened to.
@@ -8,13 +8,16 @@
 --              seal, the people of the roles the workflow names, the
 --              votes so far, and one button per manual transition
 --              (hidden when a failing condition is about the person;
---              muted with the reason as its tooltip when blocked, a
---              click offers what to do instead)
---   question   the first change to a page in a sealed state asks what
---              to do: start a new draft with the change (a manual
---              transition to a state that is not sealed), open the
---              draft that is there already, or discard the change
---   commands   `ITAM: <transition name>` for every manual transition
+--              a blocked one with an offer is the offer's button, any
+--              other blocked one is muted with the reason as its
+--              tooltip and a click opens a picker with the reason)
+--   typing     the first change to a page in a sealed state is the same
+--              action as the button of its draft-making transition (the
+--              first manual transition from the state to a state that
+--              is not sealed) and runs the same code, ITAM.bar.invoke,
+--              with the change; the sealed page keeps its text
+--   commands   `ITAM: <transition name>` for every manual transition,
+--              doing what the button does
 --
 -- Nothing here names a state, a transition or a role: all of it comes
 -- from the workflow in use.
@@ -94,23 +97,19 @@ function ITAM.bar.model(name)
 end
 
 -----------------------------------------------------------------------
--- ITAM.bar.go(page), ITAM.bar.ask(options), ITAM.bar.pick(spec),
--- ITAM.bar.confirm(question, transitionName, page), ITAM.bar.quiet
+-- ITAM.bar.go(page), ITAM.bar.pick(spec),
+-- ITAM.bar.confirm(question, transitionName, page, destructive),
+-- ITAM.bar.quiet
 --
 -- The things that need a person, as replaceable functions so that
 -- test/workflow.sh can drive them without a browser: go opens a page,
--- ask shows the options of the first-change question (editor.filterBox)
--- and returns the option picked or nil, pick shows { label, help,
--- options } (the confirmation and the blocked-transition question) the
--- same way, confirm asks the question of a transition with `confirm`.
+-- pick shows { label, help, options } (the confirmation and the
+-- blocked-transition question) with editor.filterBox and returns the
+-- option picked or nil, confirm asks the question of a transition.
 -- `quiet` set stops the pageModified handler (the test calls it itself).
 -----------------------------------------------------------------------
 function ITAM.bar.go(page)
 	pcall(editor.navigate, page)
-end
-
-function ITAM.bar.ask(options)
-	return editor.filterBox("This page is sealed", options, "The text has been changed. What now?")
 end
 
 function ITAM.bar.pick(spec)
@@ -138,10 +137,10 @@ end
 -- ITAM.bar.confirmOptions(question, page, transitionName, destructive)
 --
 -- The picker of a confirmation as data: the label is the generic
--- question `<transition> "<page>"?` (with a warning sign in front for a
--- destructive transition, whose option also gets the chip `destructive`
--- and the class `sb-in-danger`), the help text the question (escaped), the
--- options Cancel (orderId 0) and then the transition (orderId 1). With
+-- question `<transition> "<page>"?`, the help text the question
+-- (escaped), the options Cancel (orderId 0) and then the transition
+-- (orderId 1; the prefix "⚠ " when destructive, the name stays the
+-- transition's). With
 -- nothing typed the picker orders by orderId, so Cancel is highlighted
 -- and Enter cancels (editor.confirm cannot do that: its OK button takes
 -- Enter).
@@ -151,11 +150,7 @@ end
 function ITAM.bar.confirmOptions(question, page, transitionName, destructive)
 	local label = ITAM.genericQuestion(transitionName, page)
 	local option = { name = transitionName, description = "Run " .. transitionName, orderId = 1 }
-	if destructive then
-		label = "⚠ " .. label
-		option.hint = "destructive"
-		option.cssClass = "sb-in-danger"
-	end
+	if destructive then option.prefix = "⚠ " end
 	return {
 		label = label,
 		help = ITAM.bar.escape(question),
@@ -214,20 +209,61 @@ function ITAM.bar.blocked(entry)
 end
 
 -----------------------------------------------------------------------
--- ITAM.bar.invoke(name, transitionName)
+-- carryOver(page, base, changed)
+--
+-- Applies the change from `base` to `changed` to a new draft: the body
+-- of the draft becomes the changed body (the actions only touch the
+-- frontmatter), and every frontmatter key that differs is set or
+-- removed, except status, version and approvals, which the lifecycle
+-- owns. Comments inside a changed frontmatter do not carry over.
+-----------------------------------------------------------------------
+local function carryOver(page, base, changed)
+	local draft = ITAM.io.read(page)
+	if not draft then return end
+	local draftFm = splitText(draft)
+	local _, changedBody = splitText(changed)
+	local text = draftFm .. changedBody
+	local baseFm, changedFm = ITAM.io.frontmatter(base), ITAM.io.frontmatter(changed)
+	local set, removed = {}, {}
+	local function same(a, b) return yaml.stringify({ v = a }) == yaml.stringify({ v = b }) end
+	for key, value in pairs(changedFm) do
+		if key ~= "status" and key ~= "version" and key ~= "approvals" and not same(value, baseFm[key]) then
+			set[key] = value
+		end
+	end
+	for key, _ in pairs(baseFm) do
+		if key ~= "status" and key ~= "version" and key ~= "approvals" and changedFm[key] == nil then
+			table.insert(removed, key)
+		end
+	end
+	if next(set) ~= nil or #removed > 0 then text = ITAM.setFrontmatter(text, set, removed) end
+	ITAM.io.write(page, text)
+end
+
+-----------------------------------------------------------------------
+-- ITAM.bar.invoke(name, transitionName, opts)
 --
 -- Runs a manual transition on a page and tells the person what
--- happened. A transition hidden for the person is refused with its
--- reason (a notification); a blocked one opens the picker of
--- ITAM.bar.blocked and runs nothing; an allowed one with `confirm` asks
--- first (ITAM.bar.confirm): Cancel means nothing runs and nothing is
--- written. When the run ends on another page (a new draft, a page
--- moved to another folder) and `name` is the open page, the editor
--- goes there. A run from the bar does not ask the first-change question.
+-- happened; the button, the command and the first change to a sealed
+-- page (typing) all call it. A transition hidden for the person is
+-- refused with its reason (a notification); a blocked one with an offer
+-- that is the button of its offer (`asOffer`) opens the offer's page
+-- (ITAM.bar.go) and writes nothing, any other blocked one opens the
+-- picker of ITAM.bar.blocked; an allowed one with a question asks first
+-- (ITAM.bar.confirm): Cancel means nothing runs and nothing is written.
+-- When the run ends on another page (a new draft, a page moved to
+-- another folder) and `name` is the open page, the editor goes there.
+--
+-- opts.change and opts.base (typing): the text the person made and the
+-- sealed text the page has again. The change goes into the page the run
+-- ends on (carryOver) and the editor opens it; when nothing runs the
+-- change is not kept (a notification when an offer's page is opened);
+-- when the run is refused the change is put back.
 --
 -- Returns: true, or false and the reason
 -----------------------------------------------------------------------
-function ITAM.bar.invoke(name, transitionName)
+function ITAM.bar.invoke(name, transitionName, opts)
+	opts = opts or {}
 	local entry = nil
 	for _, candidate in ipairs(ITAM.available(name)) do
 		if candidate.name == transitionName then entry = candidate end
@@ -246,7 +282,14 @@ function ITAM.bar.invoke(name, transitionName)
 		return false, entry.reason
 	end
 	if not entry.ok then
-		ITAM.bar.blocked(entry)
+		if entry.asOffer then
+			if opts.change then
+				notify("ITAM: the change is not kept: " .. tostring(entry.reason), "info")
+			end
+			ITAM.bar.go(entry.offer.page)
+		else
+			ITAM.bar.blocked(entry)
+		end
 		return false, entry.reason
 	end
 	if entry.question then
@@ -259,12 +302,15 @@ function ITAM.bar.invoke(name, transitionName)
 	local ok, why, page = ITAM.run(name, transitionName)
 	busy = was
 	if not ok then
+		if opts.change then ITAM.io.write(name, opts.change) end
 		notify("ITAM: " .. transitionName .. " refused: " .. tostring(why), "error")
 		return false, why
 	end
 	notify("ITAM: " .. transitionName .. " done", "info")
+	local carried = opts.change ~= nil and opts.base ~= nil and page ~= nil and page ~= name
+	if carried then carryOver(page, opts.base, opts.change) end
 	-- the run may have sent the editor away from a page it deleted (workflow.lua, ITAM.leave)
-	if page and wasOpen and ITAM.io.open() ~= page then ITAM.bar.go(page) end
+	if page and (carried or (wasOpen and ITAM.io.open() ~= page)) then ITAM.bar.go(page) end
 	return true
 end
 
@@ -298,16 +344,19 @@ function ITAM.bar.render(name)
 		end
 	end
 	for _, button in ipairs(model.buttons) do
-		-- a blocked button takes the click (it opens the picker), so it is muted, not disabled
+		-- a blocked button takes the click, so it is muted, not disabled; one with an offer is the
+		-- offer's button: normal, labelled with the offer, the reason as its tooltip
 		local attributes = {
 			title = button.reason or button.name,
 			onclick = function() ITAM.bar.invoke(name, button.name) end,
 		}
-		local style = ""
-		if button.destructive then style = "color:var(--danger-color, #b4232f);border-color:var(--danger-color, #b4232f);" end
-		if not button.ok then style = style .. "opacity:0.5;" end
-		if style ~= "" then attributes.style = style end
-		bar.appendChild(node("button", attributes, button.name))
+		local label = button.name
+		if button.asOffer then
+			label = button.offer.name
+		elseif not button.ok then
+			attributes.style = "opacity:0.5;"
+		end
+		bar.appendChild(node("button", attributes, label))
 	end
 	return bar
 end
@@ -360,123 +409,40 @@ function ITAM.bar.needsQuestion(name, text)
 end
 
 -----------------------------------------------------------------------
--- ITAM.bar.choices(name)
+-- ITAM.bar.draftMaking(text)
 --
--- What the question offers for the page: each manual transition
--- available to this person whose target state is not sealed (kind
--- "transition"); when there is none, what the failing conditions of the
--- others offer instead (kind "offer", with the `page` to open, each page
--- once; the default workflow offers "Open the draft"); and always
--- "Discard" (kind "discard"). A page in a state without such a
--- transition (in approval, or archived) gets Discard only.
+-- The draft-making transition of a page: the first manual transition
+-- from the state of `text`, in the order of the workflow, whose target
+-- state is not sealed (modify, in the default workflow).
 --
--- Returns: a list of { kind, name, description, transition, page }
+-- Returns: the transition, or nil
 -----------------------------------------------------------------------
-function ITAM.bar.choices(name)
-	local list, offers = {}, {}
-	for _, entry in ipairs(ITAM.available(name)) do
-		if entry.to ~= nil and not ITAM.io.state(entry.to).sealed then
-			if entry.ok then
-				table.insert(list, { kind = "transition", name = entry.name, transition = entry.name,
-					description = "Move the change to a new draft (" .. entry.name .. "); this page keeps its sealed text" })
-			elseif entry.offer then
-				table.insert(offers, entry.offer)
-			end
+function ITAM.bar.draftMaking(text)
+	local workflow = ITAM.workflow()
+	if not workflow then return nil end
+	local state = ITAM.io.frontmatter(text).status
+	for _, transition in ipairs(workflow.transitions) do
+		if not transition.auto and transition.from == state and transition.to ~= nil
+			and not ITAM.io.state(transition.to).sealed then
+			return transition
 		end
 	end
-	if #list == 0 then
-		local seen = {}
-		for _, offer in ipairs(offers) do
-			if not seen[offer.page] then
-				seen[offer.page] = true
-				table.insert(list, { kind = "offer", name = offer.name, page = offer.page,
-					description = "Make the change in " .. offer.page })
-			end
-		end
-	end
-	table.insert(list, { kind = "discard", name = "Discard", description = "Put the sealed text back" })
-	return list
-end
-
------------------------------------------------------------------------
--- carryOver(page, base, changed)
---
--- Applies the change from `base` to `changed` to a new draft: the body
--- of the draft becomes the changed body (the actions only touch the
--- frontmatter), and every frontmatter key that differs is set or
--- removed, except status, version and approvals, which the lifecycle
--- owns. Comments inside a changed frontmatter do not carry over.
------------------------------------------------------------------------
-local function carryOver(page, base, changed)
-	local draft = ITAM.io.read(page)
-	if not draft then return end
-	local draftFm = splitText(draft)
-	local _, changedBody = splitText(changed)
-	local text = draftFm .. changedBody
-	local baseFm, changedFm = ITAM.io.frontmatter(base), ITAM.io.frontmatter(changed)
-	local set, removed = {}, {}
-	local function same(a, b) return yaml.stringify({ v = a }) == yaml.stringify({ v = b }) end
-	for key, value in pairs(changedFm) do
-		if key ~= "status" and key ~= "version" and key ~= "approvals" and not same(value, baseFm[key]) then
-			set[key] = value
-		end
-	end
-	for key, _ in pairs(baseFm) do
-		if key ~= "status" and key ~= "version" and key ~= "approvals" and changedFm[key] == nil then
-			table.insert(removed, key)
-		end
-	end
-	if next(set) ~= nil or #removed > 0 then text = ITAM.setFrontmatter(text, set, removed) end
-	ITAM.io.write(page, text)
-end
-
------------------------------------------------------------------------
--- ITAM.bar.choose(name, choice)
---
--- Carries out an answer of the question from the verified text in
--- memory, never from disk: the page gets that text back first (a
--- targeted edit). For a transition, the run then starts from the sealed
--- text and the change is applied to the draft it made, which the editor
--- opens; when the run is refused the change is put back and nothing is
--- lost. Discard stops there; an offer opens its page (Open the draft), the change
--- is not kept.
---
--- Returns: true, or false and the reason
------------------------------------------------------------------------
-function ITAM.bar.choose(name, choice)
-	if not guard or guard.page ~= name or not guard.verified then return false, "nothing is kept for " .. tostring(name) end
-	local base = guard.text
-	local changed = ITAM.io.read(name)
-	local was = busy
-	busy = true
-	ITAM.io.write(name, base)
-	local ok, why = true, nil
-	if choice and choice.kind == "transition" then
-		local ran, reason, page = ITAM.run(name, choice.transition)
-		if ran and page and page ~= name then
-			carryOver(page, base, changed)
-			ITAM.bar.go(page)
-		elseif not ran then
-			ITAM.io.write(name, changed)
-			ok, why = false, reason
-			notify("ITAM: " .. choice.transition .. " refused: " .. tostring(reason), "error")
-		end
-	elseif choice and choice.kind == "offer" then
-		notify("ITAM: the change is not kept; make it in the draft", "info")
-		ITAM.bar.go(choice.page)
-	end
-	busy = was
-	if ok then ITAM.bar.load(ITAM.io.open()) end
-	return ok, why
+	return nil
 end
 
 -----------------------------------------------------------------------
 -- ITAM.bar.modified()
 --
--- The handler of editor:pageModified: asks the first-change question
--- (editor.filterBox) when the open page holds a change. Escape means
--- Discard. Skipped while a run changes pages and while a question is
--- open.
+-- The handler of editor:pageModified: the first change to the open page
+-- in a sealed state (the kept text matches its seal) is the same action
+-- as the button of the draft-making transition. The page gets the
+-- verified text from memory back first (a targeted edit, never from
+-- disk), then ITAM.bar.invoke(name, transition, { change, base }) does
+-- the rest: the confirmation, the run and the carrying over of the
+-- change, or the refusal, the offer's page, the blocked picker; the
+-- sealed text stays back in every case except a refused run. A page
+-- with no draft-making transition gets its text back and a
+-- notification. Skipped while a run changes pages and while it works.
 -----------------------------------------------------------------------
 function ITAM.bar.modified()
 	if busy or ITAM.running or not guard then return end
@@ -489,19 +455,17 @@ function ITAM.bar.modified()
 		return
 	end
 	if not ITAM.bar.needsQuestion(name, text) then return end
+	local base, changed = guard.text, text
 	busy = true
-	local options = ITAM.bar.choices(name)
-	local shown = {}
-	for _, option in ipairs(options) do table.insert(shown, { name = option.name, description = option.description }) end
-	local ok, picked = pcall(ITAM.bar.ask, shown)
-	busy = false
-	local choice = options[#options]
-	if ok and picked then
-		for _, option in ipairs(options) do
-			if option.name == picked.name then choice = option end
-		end
+	ITAM.io.write(name, base)
+	local transition = ITAM.bar.draftMaking(base)
+	if transition then
+		pcall(ITAM.bar.invoke, name, transition.name, { change = changed, base = base })
+	else
+		notify("ITAM: this page is sealed in state " .. tostring(ITAM.io.frontmatter(base).status) .. "; the change is not kept", "error")
 	end
-	ITAM.bar.choose(name, choice)
+	busy = false
+	ITAM.bar.load(ITAM.io.open())
 end
 
 -- After a run that changed or re-sealed the open page, the text kept in memory is the new sealed text
