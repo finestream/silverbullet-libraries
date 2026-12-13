@@ -30,7 +30,8 @@ local function eq(actual, expected, message)
 end
 ME = identity.own().name
 BOB = { name = "bob" }
-local function get(name) if space.pageExists(name) then return space.readPage(name) end return nil end
+-- readPage and not pageExists: that lags behind a delete followed by a write
+local function get(name) local ok, text = pcall(space.readPage, name) if ok and type(text) == "string" then return text end return nil end
 local function put(name, text) space.writePage(name, text) end
 local function fmOf(name)
 	local text = get(name)
@@ -39,7 +40,7 @@ local function fmOf(name)
 	if not block then return {} end
 	return yaml.parse(block)
 end
-local function wipe(name) if space.pageExists(name) then space.deletePage(name) end end
+local function wipe(name) if get(name) ~= nil then space.deletePage(name) end end
 -- every page a case may have made for the decision `short`
 local function clean(short)
 	wipe("Decision/Drafts/" .. short)
@@ -55,7 +56,9 @@ end
 local function votes(name)
 	local list = fmOf(name).approvals
 	if list == nil then return 0 end
-	return #list
+	local n = 0
+	for _ in ipairs(list) do n = n + 1 end
+	return n
 end
 local function run(name, transition, me)
 	local opts = {}
@@ -67,7 +70,8 @@ LUA
 # case <name> <script>: a pass when the script returns nothing
 case_() {
 	local name=$1 body=$2 result
-	result=$(lua "$PRELUDE"$'\n'"$body"$'\nreturn table.concat(F, "; ")')
+	# every case starts from the default workflow and no unfinished run, whatever an earlier case left behind
+	result=$(lua "$PRELUDE"$'\nITAM.useWorkflow(ITAM.workflows.default)\nif ITAM.unfinishedJournal() then ITAM.rewind() end\nITAM.running = false\n'"$body"$'\nreturn table.concat(F, "; ")')
 	if [ -z "$result" ]; then
 		passed=$((passed + 1))
 		echo "ok   $name"
