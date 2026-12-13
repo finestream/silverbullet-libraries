@@ -1,0 +1,490 @@
+#!/bin/bash
+# Tests the decision lifecycle of the ITAM library (src/itam/workflow.lua) against a running SilverBullet
+# whose test space was built with `make testspace ITAM_DR_WORKFLOW=default` (`make test-workflow` does both):
+#
+#   test/workflow.sh <space URL, e.g. http://localhost:3000/test> <API token>
+#
+# Every case is a Lua script sent to the Runtime API (/.runtime/lua_script). It collects the failures of its
+# checks in the list F and returns them as one text; an empty text is a pass. Needs bash, curl and jq.
+set -u
+url=$1 token=$2
+failed=0 passed=0
+
+# lua <script>: runs a Lua script in the space; prints its result, or "ERROR: <message>"
+lua() {
+	local answer
+	answer=$(curl -sS -H "Authorization: Bearer $token" --data-binary "$1" "$url/.runtime/lua_script") || { echo "ERROR: no answer"; return; }
+	if [ "$(printf '%s' "$answer" | jq 'has("error")' 2>/dev/null)" = "true" ]; then
+		printf 'ERROR: %s' "$(printf '%s' "$answer" | jq -r '.error')"
+	else
+		printf '%s' "$answer" | jq -r '.result // ""'
+	fi
+}
+
+# The helpers every case starts with
+read -r -d '' PRELUDE <<'LUA'
+F = {}
+local function check(ok, message) if not ok then table.insert(F, message) end end
+local function eq(actual, expected, message)
+	if actual ~= expected then table.insert(F, message .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual)) end
+end
+ME = identity.own().name
+BOB = { name = "bob" }
+local function get(name) if space.pageExists(name) then return space.readPage(name) end return nil end
+local function put(name, text) space.writePage(name, text) end
+local function fmOf(name)
+	local text = get(name)
+	if not text then return nil end
+	local block = string.match(string.gsub(text, "\r\n", "\n"), "^%-%-%-\n(.-)\n%-%-%-")
+	if not block then return {} end
+	return yaml.parse(block)
+end
+local function wipe(name) if space.pageExists(name) then space.deletePage(name) end end
+-- every page a case may have made for the decision `short`
+local function clean(short)
+	wipe("Decision/Drafts/" .. short)
+	wipe("Decision/Approved/" .. short)
+	wipe("Decision/Archive/" .. short)
+	for n = 1, 8 do wipe("Decision/Archive/" .. short .. " v" .. n) end
+end
+-- a draft: owner and deciders as given (default: the logged-in user alone)
+local function draftText(deciders, extra)
+	return "---\ntags: dr\nstatus: draft\nversion: 1\nowner: \"@" .. ME .. "\"\ndeciders: \"" .. (deciders or ("@" .. ME))
+		.. "\"\n# a comment that has to survive\n" .. (extra or "") .. "---\n# Title\n\nBody\n"
+end
+local function votes(name)
+	local list = fmOf(name).approvals
+	if list == nil then return 0 end
+	return #list
+end
+local function run(name, transition, me)
+	local opts = {}
+	if me then opts.me = me end
+	return ITAM.run(name, transition, opts)
+end
+LUA
+
+# case <name> <script>: a pass when the script returns nothing
+case_() {
+	local name=$1 body=$2 result
+	result=$(lua "$PRELUDE"$'\n'"$body"$'\nreturn table.concat(F, "; ")')
+	if [ -z "$result" ]; then
+		passed=$((passed + 1))
+		echo "ok   $name"
+	else
+		failed=$((failed + 1))
+		echo "FAIL $name: $result"
+	fi
+}
+
+# The new code is live when the workflow is active (the client caches the Lua environment)
+echo "Waiting for the workflow to be live..."
+live=""
+for _ in $(seq 1 90); do
+	live=$(lua 'return tostring(ITAM ~= nil and ITAM.workflow ~= nil and ITAM.workflow() ~= nil)')
+	[ "$live" = "true" ] && break
+	sleep 2
+done
+if [ "$live" != "true" ]; then
+	echo "The workflow is not active in the space ($live)"
+	exit 1
+fi
+
+case_ "configuration: the states replace the statuses" '
+eq(ITAM.drStatuses[1], "draft", "first state")
+eq(#ITAM.drStatuses, 6, "number of states")
+eq(ITAM.drStatusOf("accepted").inForce, true, "inForce")
+eq(ITAM.drDots["proposed"], "🟡", "dot")
+check(ITAM.drActive["proposed"] and ITAM.drActive["accepted"] and not ITAM.drActive["draft"], "active states")
+eq(#ITAM.workflowCheck.errors, 0, "check errors")
+'
+
+case_ "frontmatter: a targeted change keeps comments, other keys and line endings" '
+local text = "---\ntags: dr\nstatus: draft  # the state\nnote: [a, b]\n---\nBody\n"
+local out = ITAM.setFrontmatter(text, { status = "proposed", version = 2 })
+eq(out, "---\ntags: dr\nstatus: proposed  # the state\nnote: [a, b]\nversion: 2\n---\nBody\n", "set and add")
+local gone = ITAM.setFrontmatter(out, {}, { "version" })
+eq(gone, "---\ntags: dr\nstatus: proposed  # the state\nnote: [a, b]\n---\nBody\n", "remove")
+local crlf = ITAM.setFrontmatter(string.gsub(text, "\n", "\r\n"), { status = "x" })
+check(string.find(crlf, "status: x", 1, true) and string.find(crlf, "\r\n", 1, true), "CRLF kept")
+check(not string.find(string.gsub(crlf, "\r\n", ""), "\n", 1, true), "no bare LF in a CRLF text")
+local list = ITAM.setFrontmatter("---\napprovals:\n  - by: a\n  - by: b\ntags: dr\n---\n", { approvals = { { by = "c" } } })
+check(string.find(list, "by: c", 1, true) and not string.find(list, "by: a", 1, true) and string.find(list, "tags: dr", 1, true), "a list is replaced as a whole")
+'
+
+case_ "seals: a one-character change is caught, line endings are ignored, read-back" '
+local name = "Decision/Drafts/SealT"
+clean("SealT")
+put(name, draftText())
+eq(ITAM.sealState(name), "unsealed", "before")
+ITAM.seal(name)
+eq(ITAM.sealState(name), "sealed", "after sealing")
+local entry = ITAM.sealOf(name)
+eq(entry.version, 1, "version of the seal")
+eq(#entry.sha256, 64, "sha256 length")
+put(name, string.gsub(get(name), "\n", "\r\n"))
+eq(ITAM.sealState(name), "sealed", "CRLF against LF")
+put(name, string.gsub(draftText(), "Body", "Bodx"))
+eq(ITAM.sealState(name), "changed", "one character")
+clean("SealT")
+'
+
+case_ "default workflow: draft, submit, votes at different times, accept" '
+clean("Alpha")
+local deciders = "@" .. ME .. ", @bob"
+put("Decision/Drafts/Alpha", draftText(deciders))
+local ok, why = run("Decision/Drafts/Alpha", "submit")
+check(ok, "submit: " .. tostring(why))
+local fm = fmOf("Decision/Drafts/Alpha")
+eq(fm.status, "proposed", "status after submit")
+check(type(fm.id) == "number", "id assigned at submit")
+eq(#fm.recipients, 2, "recipients copied from the deciders")
+eq(ITAM.sealState("Decision/Drafts/Alpha"), "sealed", "sealed after submit")
+check(string.find(get("Decision/Drafts/Alpha"), "# a comment that has to survive", 1, true), "comment survives")
+ok, why = run("Decision/Drafts/Alpha", "approve")
+check(ok, "first approval: " .. tostring(why))
+eq(fmOf("Decision/Drafts/Alpha").status, "proposed", "still proposed after one vote")
+eq(votes("Decision/Drafts/Alpha"), 1, "one vote")
+eq(ITAM.sealState("Decision/Drafts/Alpha"), "sealed", "re-sealed after the vote")
+ok, why = run("Decision/Drafts/Alpha", "approve")
+check(not ok, "the same person cannot vote twice")
+check(why and string.find(why, "voted", 1, true), "the reason is shown: " .. tostring(why))
+ok, why = run("Decision/Drafts/Alpha", "approve", BOB)
+check(ok, "second approval: " .. tostring(why))
+eq(get("Decision/Drafts/Alpha"), nil, "the draft is gone")
+eq(fmOf("Decision/Approved/Alpha").status, "accepted", "accepted")
+eq(ITAM.sealState("Decision/Approved/Alpha"), "sealed", "accepted page sealed")
+eq(ITAM.unfinishedJournal(), nil, "no journal left")
+'
+
+case_ "default workflow: modify, supersede, request changes, reject, retire" '
+clean("Alpha")
+local deciders = "@" .. ME .. ", @bob"
+local function accept(version)
+	local ok, why = run("Decision/Drafts/Alpha", "submit")
+	check(ok, "submit: " .. tostring(why))
+	ok, why = run("Decision/Drafts/Alpha", "approve")
+	check(ok, "approve: " .. tostring(why))
+	ok, why = run("Decision/Drafts/Alpha", "approve", BOB)
+	check(ok, "approve by bob: " .. tostring(why))
+end
+put("Decision/Drafts/Alpha", draftText(deciders))
+accept()
+-- modify: a draft of version 2, the page in force untouched
+local ok, why = run("Decision/Approved/Alpha", "modify")
+check(ok, "modify: " .. tostring(why))
+eq(fmOf("Decision/Drafts/Alpha").version, 2, "draft version")
+eq(fmOf("Decision/Drafts/Alpha").status, "draft", "draft status")
+eq(fmOf("Decision/Approved/Alpha").status, "accepted", "the page in force stays")
+ok, why = run("Decision/Approved/Alpha", "modify")
+check(not ok and string.find(why, "open draft", 1, true), "modify refused with an open draft: " .. tostring(why))
+ok, why = run("Decision/Approved/Alpha", "retire")
+check(not ok and string.find(why, "open draft", 1, true), "retire refused with an open draft: " .. tostring(why))
+-- version 2 comes into force, version 1 is superseded
+accept()
+eq(fmOf("Decision/Approved/Alpha").version, 2, "version in force")
+eq(fmOf("Decision/Archive/Alpha v1").status, "superseded", "previous version superseded")
+eq(ITAM.sealState("Decision/Archive/Alpha v1"), "sealed", "the copy is sealed")
+check(string.find(get("Decision/Approved/Alpha"), "[[Decision/Archive/Alpha v1]]", 1, true), "supersedes links the copy")
+eq(get("Decision/Drafts/Alpha"), nil, "no draft left")
+-- request changes: the attempt is archived, a new draft of the next version
+ok, why = run("Decision/Approved/Alpha", "modify")
+check(ok, "modify again: " .. tostring(why))
+ok, why = run("Decision/Drafts/Alpha", "submit")
+check(ok, "submit v3: " .. tostring(why))
+ok, why = run("Decision/Drafts/Alpha", "requestChanges", BOB)
+check(ok, "request changes: " .. tostring(why))
+eq(fmOf("Decision/Archive/Alpha v3").status, "rejected", "the attempt is archived")
+eq(fmOf("Decision/Drafts/Alpha").status, "draft", "back to a draft")
+eq(fmOf("Decision/Drafts/Alpha").version, 4, "next version")
+eq(fmOf("Decision/Drafts/Alpha").approvals, nil, "votes cleared")
+eq(fmOf("Decision/Approved/Alpha").status, "accepted", "the page in force stays")
+-- reject of a later version: archived, the page in force stays
+ok, why = run("Decision/Drafts/Alpha", "submit")
+check(ok, "submit v4: " .. tostring(why))
+ok, why = run("Decision/Drafts/Alpha", "reject", BOB)
+check(ok, "reject: " .. tostring(why))
+eq(fmOf("Decision/Archive/Alpha v4").status, "rejected", "rejected copy")
+eq(get("Decision/Drafts/Alpha"), nil, "draft gone after the rejection")
+eq(fmOf("Decision/Approved/Alpha").status, "accepted", "still in force")
+-- retire
+ok, why = run("Decision/Approved/Alpha", "retire")
+check(ok, "retire: " .. tostring(why))
+eq(fmOf("Decision/Archive/Alpha").status, "deprecated", "retired")
+eq(get("Decision/Approved/Alpha"), nil, "no longer in force")
+clean("Alpha")
+'
+
+case_ "default workflow: reject of a first version deletes the draft and keeps earlier rounds" '
+clean("Beta")
+local deciders = "@" .. ME .. ", @bob"
+put("Decision/Drafts/Beta", draftText(deciders))
+local ok, why = run("Decision/Drafts/Beta", "submit")
+check(ok, "submit: " .. tostring(why))
+ok, why = run("Decision/Drafts/Beta", "requestChanges", BOB)
+check(ok, "request changes: " .. tostring(why))
+eq(fmOf("Decision/Drafts/Beta").version, 2, "new version")
+ok, why = run("Decision/Drafts/Beta", "submit")
+check(ok, "submit v2: " .. tostring(why))
+ok, why = run("Decision/Drafts/Beta", "reject", BOB)
+check(ok, "reject: " .. tostring(why))
+eq(get("Decision/Drafts/Beta"), nil, "draft deleted")
+eq(ITAM.sealOf("Decision/Drafts/Beta"), nil, "seal removed")
+eq(fmOf("Decision/Archive/Beta v1").status, "rejected", "the earlier round is kept")
+eq(get("Decision/Approved/Beta"), nil, "nothing in force")
+clean("Beta")
+'
+
+case_ "votes: no deciders, and a vote on changed text stops counting" '
+clean("Gamma")
+local ok, why = (function()
+	put("Decision/Drafts/Gamma", draftText(""))
+	return run("Decision/Drafts/Gamma", "submit")
+end)()
+check(not ok and string.find(why, "no deciders", 1, true), "submit refuses without deciders: " .. tostring(why))
+eq(fmOf("Decision/Drafts/Gamma").status, "draft", "unchanged")
+put("Decision/Drafts/Gamma", draftText("@" .. ME .. ", @bob"))
+ok, why = run("Decision/Drafts/Gamma", "submit")
+check(ok, "submit: " .. tostring(why))
+ok, why = run("Decision/Drafts/Gamma", "approve")
+check(ok, "first approval: " .. tostring(why))
+put("Decision/Drafts/Gamma", string.gsub(get("Decision/Drafts/Gamma"), "Body", "Changed body"))
+ok, why = run("Decision/Drafts/Gamma", "approve", BOB)
+check(ok, "second approval: " .. tostring(why))
+eq(fmOf("Decision/Drafts/Gamma").status, "proposed", "the first vote was consumed by the change")
+ok, why = run("Decision/Drafts/Gamma", "approve")
+check(ok, "the first decider votes again on the new text: " .. tostring(why))
+eq(fmOf("Decision/Approved/Gamma").status, "accepted", "accepted on votes of the current text")
+clean("Gamma")
+'
+
+case_ "order: the first automatic transition that holds fires" '
+local always = function() return true end
+local wf = {
+	states = { a = {}, b = {}, c = {}, d = {} },
+	transitions = {
+		{ name = "go", from = "a", to = "b" },
+		{ name = "toC", from = "b", to = "c", auto = true, when = { always } },
+		{ name = "toD", from = "b", to = "d", auto = true, when = { always } },
+	},
+}
+local check1 = ITAM.useWorkflow(wf)
+eq(#check1.errors, 0, "errors")
+check(#check1.info >= 1 and string.find(table.concat(check1.info, "|"), "toC, toD", 1, true), "the order is reported")
+put("Decision/Drafts/OrderT", "---\ntags: dr\nstatus: a\n---\nx\n")
+local ok, why = ITAM.run("Decision/Drafts/OrderT", "go")
+check(ok, "run: " .. tostring(why))
+eq(fmOf("Decision/Drafts/OrderT").status, "c", "only the first fires")
+wipe("Decision/Drafts/OrderT")
+-- the same state twice in a run
+wf.transitions[3] = { name = "back", from = "c", to = "b", auto = true, when = { always } }
+ITAM.useWorkflow(wf)
+put("Decision/Drafts/OrderT", "---\ntags: dr\nstatus: a\n---\nx\n")
+ok, why = ITAM.run("Decision/Drafts/OrderT", "go")
+check(not ok and string.find(why, "second time", 1, true), "an automatic transition may not enter a state twice: " .. tostring(why))
+eq(fmOf("Decision/Drafts/OrderT").status, "a", "rewound")
+wipe("Decision/Drafts/OrderT")
+ITAM.useWorkflow(ITAM.workflows.default)
+'
+
+case_ "order: a variant that rejects only after everyone voted" '
+clean("Delta")
+local cond, act = ITAM.cond, ITAM.actions
+local wf = {}
+for key, value in pairs(ITAM.workflows.default) do wf[key] = value end
+wf.transitions = {}
+for _, t in ipairs(ITAM.workflows.default.transitions) do
+	local copy = {}
+	for key, value in pairs(t) do copy[key] = value end
+	if t.name == "rejectedFirst" then copy.when = { cond.allVoted, cond.anyVote("reject"), cond.noPageInForce } end
+	if t.name == "rejected" then copy.when = { cond.allVoted, cond.anyVote("reject") } end
+	table.insert(wf.transitions, copy)
+end
+eq(#ITAM.useWorkflow(wf).errors, 0, "variant is valid")
+put("Decision/Drafts/Delta", draftText("@" .. ME .. ", @bob"))
+local ok, why = run("Decision/Drafts/Delta", "submit")
+check(ok, "submit: " .. tostring(why))
+ok, why = run("Decision/Drafts/Delta", "reject", BOB)
+check(ok, "reject: " .. tostring(why))
+eq(fmOf("Decision/Drafts/Delta").status, "proposed", "one objection does not decide yet")
+ok, why = run("Decision/Drafts/Delta", "approve")
+check(ok, "approve: " .. tostring(why))
+eq(get("Decision/Drafts/Delta"), nil, "decided when everyone voted")
+clean("Delta")
+ITAM.useWorkflow(ITAM.workflows.default)
+'
+
+case_ "built-in actions on their own" '
+local function single(action, text, name)
+	ITAM.useWorkflow({ states = { a = {}, b = { sealed = true } }, transitions = { { name = "go", from = "a", to = "b", actions = { action } } } })
+	put(name, text)
+	local ok, why = ITAM.run(name, "go")
+	ITAM.useWorkflow(ITAM.workflows.default)
+	return ok, why
+end
+local base = "---\ntags: dr\nstatus: a\ndeciders: \"@x, @y\"\ninformed: [\"@z\"]\n---\nx\n"
+local ok, why = single(ITAM.actions.assignId, base, "Decision/Drafts/ActT")
+check(ok, "assignId: " .. tostring(why))
+check(type(fmOf("Decision/Drafts/ActT").id) == "number", "assignId")
+ok, why = single(ITAM.actions.requestVotes, base, "Decision/Drafts/ActT")
+check(ok, "requestVotes: " .. tostring(why))
+eq(fmOf("Decision/Drafts/ActT").recipients[2], "@y", "requestVotes")
+ok, why = single(ITAM.actions.inform, base .. "", "Decision/Drafts/ActT")
+check(ok, "inform: " .. tostring(why))
+eq(fmOf("Decision/Drafts/ActT").recipients[1], "@z", "inform")
+ok, why = single(ITAM.actions.moveTo("Decision/Approved/"), base, "Decision/Drafts/ActT")
+check(ok, "moveTo: " .. tostring(why))
+check(get("Decision/Approved/ActT") ~= nil and get("Decision/Drafts/ActT") == nil, "moveTo")
+eq(ITAM.sealState("Decision/Approved/ActT"), "sealed", "the target state seals the moved page")
+wipe("Decision/Approved/ActT")
+ok, why = single(ITAM.actions.copyToDraft("Decision/Approved/"), base, "Decision/Drafts/ActT")
+check(ok, "copyToDraft: " .. tostring(why))
+check(get("Decision/Approved/ActT") ~= nil and get("Decision/Drafts/ActT") ~= nil, "copyToDraft keeps the page")
+eq(fmOf("Decision/Approved/ActT").status, "b", "copyToDraft sets the status")
+wipe("Decision/Approved/ActT")
+ok, why = single(ITAM.actions.newVersion, base, "Decision/Drafts/ActT")
+check(ok, "newVersion: " .. tostring(why))
+eq(fmOf("Decision/Drafts/ActT").version, 2, "newVersion")
+ok, why = single(ITAM.actions.deleteDraft { rounds = true }, base, "Decision/Drafts/ActT")
+put("Decision/Archive/ActT v1", "x")
+check(ok, "deleteDraft: " .. tostring(why))
+eq(get("Decision/Drafts/ActT"), nil, "deleteDraft")
+wipe("Decision/Archive/ActT v1")
+ok, why = single(ITAM.actions.archiveSelf("Decision/Archive/", "rejected"), base, "Decision/Drafts/ActT")
+check(ok and fmOf("Decision/Archive/ActT v1").status == "rejected", "archiveSelf: " .. tostring(why))
+-- an archive name that is taken by another text is refused, naming the page
+put("Decision/Drafts/ActT", base)
+put("Decision/Archive/ActT v1", "another page")
+ok, why = single(ITAM.actions.archiveSelf("Decision/Archive/", "rejected"), base, "Decision/Drafts/ActT")
+check(not ok and string.find(why, "Decision/Archive/ActT v1", 1, true), "a taken archive name is refused: " .. tostring(why))
+check(get("Decision/Drafts/ActT") ~= nil, "nothing changed")
+wipe("Decision/Drafts/ActT")
+wipe("Decision/Archive/ActT v1")
+'
+
+case_ "conditions on their own" '
+local c = ITAM.cond
+local function ctx(fm, me) return { fm = fm, text = "", me = { name = me }, original = "X/Y", page = "X/Y" } end
+check(c.isDecider(ctx({ deciders = "@a, @b" }, "b")), "isDecider")
+check(not c.isDecider(ctx({ deciders = "@a, @b" }, "c")), "not a decider")
+check(c.isOwner(ctx({ owner = "@a" }, "a")), "isOwner")
+check(c.isOwnerOrDecider(ctx({ owner = "@a", deciders = "@b" }, "b")), "isOwnerOrDecider")
+check(not c.hasDeciders(ctx({ deciders = "" }, "a")), "hasDeciders on empty")
+check(c.hasDeciders(ctx({ deciders = "@a" }, "a")), "hasDeciders")
+check(not c.quorum("approve")(ctx({ deciders = "" }, "a")), "quorum with no deciders never holds")
+check(not c.allVoted(ctx({ deciders = "" }, "a")), "allVoted with no deciders never holds")
+check(not c.majority("approve")(ctx({ deciders = "" }, "a")), "majority with no deciders never holds")
+check(not c.anyVote("reject")(ctx({ deciders = "@a" }, "a")), "anyVote without votes")
+check(c.notYetVoted(ctx({ deciders = "@a" }, "a")), "notYetVoted")
+'
+
+case_ "rewind: a failing action leaves the space as before" '
+clean("RewT")
+wipe("Decision/Drafts/RewMade")
+local original = draftText()
+put("Decision/Drafts/RewT", original)
+ITAM.useWorkflow({ states = { a = {}, b = { sealed = true } }, transitions = {
+	{ name = "go", from = "a", to = "b", actions = {
+		function(ctx) ctx.setFrontmatter(ctx.page, { touched = "yes" }) end,
+		function(ctx) ctx.write("Decision/Drafts/RewMade", "new page") end,
+		function(ctx) error("boom") end,
+	} },
+} })
+local text = string.gsub(original, "status: draft", "status: a")
+put("Decision/Drafts/RewT", text)
+local ok, why = ITAM.run("Decision/Drafts/RewT", "go")
+check(not ok and string.find(why, "boom", 1, true), "the run fails with the message: " .. tostring(why))
+eq(get("Decision/Drafts/RewT"), text, "the page is as before")
+eq(get("Decision/Drafts/RewMade"), nil, "the created page is gone")
+eq(ITAM.unfinishedJournal(), nil, "the journal is cleared")
+eq(ITAM.sealOf("Decision/Drafts/RewT"), nil, "no seal")
+ITAM.useWorkflow(ITAM.workflows.default)
+clean("RewT")
+'
+
+case_ "concurrency: a page changed before the first write is run again, once" '
+clean("Conc")
+put("Decision/Drafts/Conc", draftText())
+local calls = 0
+local ok, why = ITAM.run("Decision/Drafts/Conc", "submit", { beforeFirstWrite = function()
+	calls = calls + 1
+	if calls == 1 then put("Decision/Drafts/Conc", get("Decision/Drafts/Conc") .. "\nAdded meanwhile\n") end
+end })
+check(ok, "the second round succeeds: " .. tostring(why))
+eq(calls, 2, "two rounds")
+check(string.find(get("Decision/Drafts/Conc"), "Added meanwhile", 1, true), "the change is kept")
+eq(fmOf("Decision/Drafts/Conc").status, "proposed", "submitted")
+clean("Conc")
+put("Decision/Drafts/Conc", draftText())
+calls = 0
+ok, why = ITAM.run("Decision/Drafts/Conc", "submit", { beforeFirstWrite = function()
+	calls = calls + 1
+	put("Decision/Drafts/Conc", get("Decision/Drafts/Conc") .. "\nAgain " .. calls .. "\n")
+end })
+check(not ok and string.find(why, "changed", 1, true), "it gives up after one retry: " .. tostring(why))
+eq(calls, 2, "no third round")
+eq(fmOf("Decision/Drafts/Conc").status, "draft", "nothing written")
+clean("Conc")
+'
+
+case_ "configuration check: each refusal and each piece of information" '
+local fn = function() return true end
+local function errors(wf) return table.concat(ITAM.checkWorkflow(wf).errors, "|") end
+local states = { a = {}, b = {} }
+check(string.find(errors({ states = states, transitions = { { name = "t", from = "a", to = "nope" } } }), "unknown state", 1, true), "unknown to")
+check(string.find(errors({ states = states, transitions = { { name = "t", from = "nope", to = "a" } } }), "unknown state", 1, true), "unknown from")
+check(string.find(errors({ states = states, transitions = { { name = "t", from = "a", to = "b", actions = { "x" } } } }), "not a function", 1, true), "action not a function")
+check(string.find(errors({ states = states, transitions = { { name = "t", from = "a", to = "b", when = { 1 } } } }), "not a function", 1, true), "condition not a function")
+check(string.find(errors({ states = states, transitions = { { name = "t", from = "a", to = "b", auto = true } } }), "no conditions", 1, true), "automatic without when")
+check(string.find(errors({ states = states, transitions = { { name = "t", from = "a", to = "a", auto = true, when = { fn } } } }), "does not change", 1, true), "automatic with to = from")
+local info = table.concat(ITAM.checkWorkflow({ states = { a = {}, b = {}, c = {} }, transitions = {
+	{ name = "one", from = "a", to = "b", auto = true, when = { fn } },
+	{ name = "two", from = "a", to = "b", auto = true, when = { fn } },
+	{ name = "lost", from = "c", to = "a" },
+} }).info, "|")
+check(string.find(info, "State c cannot be reached", 1, true), "unreachable state: " .. info)
+check(string.find(info, "lost cannot run", 1, true), "transition nobody can run: " .. info)
+check(string.find(info, "one, two", 1, true), "two automatic transitions: " .. info)
+-- a refused workflow is not in use, the lifecycle is the configured statuses again
+local checked = ITAM.useWorkflow({ states = states, transitions = { { name = "t", from = "a", to = "nope" } } })
+check(#checked.errors > 0, "refused")
+eq(ITAM.workflow(), nil, "none in use")
+local ok, why = ITAM.run("Decision/Drafts/Whatever", "t")
+check(not ok, "no run with a refused workflow")
+ITAM.useWorkflow(ITAM.workflows.default)
+check(ITAM.workflow() ~= nil, "default again")
+'
+
+case_ "interrupted journal: offered, and rewound" '
+clean("Jour")
+local original = draftText()
+put("Decision/Drafts/Jour", original)
+-- what a run that died after its first write leaves behind
+put("Decision/Drafts/Jour", original .. "half done\n")
+put("Decision/Drafts/JourMade", "made by the run")
+local seals = ITAM.config().dr.seals
+put(seals, "# ITAM seals\n\n```yaml\n" .. yaml.stringify({ pages = {}, acks = {}, journal = { run = "x", entries = {
+	{ kind = "page", name = "Decision/Drafts/Jour", existed = true, old = original },
+	{ kind = "page", name = "Decision/Drafts/JourMade", existed = false },
+} } }) .. "```\n")
+check(ITAM.unfinishedJournal() ~= nil, "the journal is found")
+eq(ITAM.rewind(), 2, "entries replayed")
+eq(get("Decision/Drafts/Jour"), original, "the page is back")
+eq(get("Decision/Drafts/JourMade"), nil, "the made page is gone")
+eq(ITAM.unfinishedJournal(), nil, "journal cleared")
+clean("Jour")
+'
+
+case_ "no workflow: the lifecycle is the configured statuses, nothing runs" '
+ITAM.useWorkflow(nil)
+eq(ITAM.workflow(), nil, "none in use")
+check(string.find(table.concat(ITAM.drStatuses, ","), "provisional", 1, true) ~= nil, "dr.statuses again")
+local ok, why = ITAM.run("Decision/Drafts/Nothing", "submit")
+check(not ok and string.find(why, "no workflow", 1, true), "ITAM.run refuses: " .. tostring(why))
+eq(#ITAM.available("Decision/Drafts/Nothing"), 0, "no transitions offered")
+ITAM.useWorkflow(ITAM.workflows.default)
+'
+
+echo
+echo "$passed passed, $failed failed"
+[ "$failed" -eq 0 ]

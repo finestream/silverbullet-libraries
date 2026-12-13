@@ -85,6 +85,18 @@ local drSpec = {
 				type = "string",
 				description = "Date this decision was last reviewed (YYYY-MM-DD); feeds the review view."
 			},
+			version = {
+				anyOf = { { type = "integer", minimum = 1 }, { type = "null" } },
+				description = "Version of the decision, a whole number from 1 (missing counts as 1); raised by the workflow (ITAM.actions.newVersion).",
+			},
+			approvals = {
+				anyOf = { { type = "array", items = { type = "object" } }, { type = "null" } },
+				description = "Votes of the deciders, written by the workflow: { by, vote, date, version, sha256 }.",
+			},
+			informed = {
+				anyOf = { schema.array("string"), schema.null() },
+				description = "Who is informed when the decision comes into force (identities); defaults from dr.informed.",
+			},
 			area = oneOrMore(drConfig.areas),
 			supersedes = {
 				anyOf = { schema.array("string"), schema.null() },
@@ -104,6 +116,9 @@ local drSpec = {
 	validate = function(o)
 		if not ITAM.oneOf(o.status, ITAM.drStatuses) then
 			return "status must be one of " .. table.concat(ITAM.drStatuses, ", ")
+		end
+		if o.version ~= nil and (type(o.version) ~= "number" or o.version < 1 or o.version ~= math.floor(o.version)) then
+			return "version must be a whole number of 1 or more"
 		end
 		local areas = ITAM.config().dr.areas
 		if not ITAM.allOf(o.area, areas) then

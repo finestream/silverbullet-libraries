@@ -213,6 +213,36 @@ active.
 The templates and the first value: the `status` line of a new page carries the
 first configured value of its kind and the allowed values as a comment.
 
+### decision workflow (first part)
+
+`dr.workflow` is unset by default: no lifecycle, no seals, nothing above
+changes. Set it to `"default"` (or to your own table `{ states, transitions }`,
+see `ITAM.workflows.default`) and ITAM runs the lifecycle of a decision: its
+`states` replace `dr.statuses`, a transition is run with
+`ITAM.run(page, transition)` (`ITAM.available(page)` lists what a page may do),
+and every page that enters a state with `sealed` is sealed in the page named by
+`dr.seals` (default `Library/Finestream/ITAM Seals`). The default workflow keeps
+a decision in `Decision/Drafts/`, `Decision/Approved/` and `Decision/Archive/`.
+
+- Transitions are a list; the first automatic one (`auto = true`) whose
+  conditions (`when`, `ITAM.cond.*`) hold fires. An automatic transition may not
+  enter a state twice in a run; a manual vote may have `to = from`.
+- Actions (`ITAM.actions.*`) and your own functions change pages only through
+  `ctx.write`, `ctx.delete`, `ctx.seal`, `ctx.unseal` and `ctx.setFrontmatter`;
+  these record what was there in a journal in the seals page, and a failing
+  action replays it backwards. A page that changed since the run read it makes
+  the run start once more, then give up.
+- A vote counts only for the `version` and the text (without `approvals`) it was
+  cast on. `version` is a whole number of 1 or more, missing counts as 1.
+- A state has the properties `dot`, `active`, `provisional`, `sealed` and
+  `inForce` (the page of the state is the binding one).
+- A workflow with an unknown state, a non-function action or condition, or an
+  automatic transition without `when` or with `to = from` is refused: none is
+  in use. `ITAM.checkWorkflow(workflow)` lists errors and information.
+
+The bar, the questions on a sealed page, the detection page and the diagram
+follow in later changes. Read once when the library loads (`System: Reload`).
+
 ### when the configuration is read
 
 The library reads `types`, `statuses` and `dr.statuses`, builds the schemas

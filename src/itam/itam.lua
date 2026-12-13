@@ -63,6 +63,13 @@ ITAM.defaults = {
 		owner = "",         -- `owner` of a new decision
 		nextId = nil,       -- optional floor for the `id` of a new decision (see ITAM.drNextId)
 		reviewDays = 180,   -- days after `lastReviewed` until a decision is due for review
+		-- The lifecycle that ITAM runs (workflow.lua): nil (the default) means none: no
+		-- seals, no transitions, `statuses` below as before. A table with `states` and
+		-- `transitions` (see ITAM.workflows.default), or the text "default" for that
+		-- one; its `states` replace `statuses`.
+		workflow = nil,
+		-- The page that holds the seals, the acknowledgements and the journal
+		seals = "Library/Finestream/ITAM Seals",
 		-- The lifecycle: the `status` values of a decision in their order; the
 		-- first is what a new decision gets. An entry is a name, or a table
 		-- with a name and properties: `dot` (the page decoration and the
@@ -153,6 +160,8 @@ function ITAM.config()
 	for key, value in pairs(ITAM.defaults.dr) do cfg.dr[key] = value end
 	for key, value in pairs(set.dr or {}) do cfg.dr[key] = value end
 	cfg.dr.areas = listOf(cfg.dr.areas)
+	if cfg.dr.workflow == "default" and ITAM.workflows then cfg.dr.workflow = ITAM.workflows.default end
+	if type(cfg.dr.workflow) ~= "table" then cfg.dr.workflow = nil end
 	cfg.dr.statuses = listOf(cfg.dr.statuses)
 	return cfg
 end
@@ -314,6 +323,25 @@ local function buildDrStatuses()
 end
 
 local drStatusNames, drStatusByName = buildDrStatuses()
+
+-----------------------------------------------------------------------
+-- ITAM.applyDrStates(names, byName)
+--
+-- Replaces the lifecycle of a decision (as built from `dr.statuses`)
+-- by the states of the configured workflow: `names` in their order,
+-- `byName` with their properties. Called once by workflow.lua, which
+-- loads before decisions.lua builds the schema from ITAM.drStatuses.
+-----------------------------------------------------------------------
+function ITAM.applyDrStates(names, byName)
+	drStatusNames, drStatusByName = names, byName
+	ITAM.drStatuses = names
+	ITAM.drDots, ITAM.drActive = {}, {}
+	for _, name in ipairs(names) do
+		local definition = byName[name]
+		if definition.dot then ITAM.drDots[name] = definition.dot end
+		if definition.active then ITAM.drActive[name] = true end
+	end
+end
 
 -----------------------------------------------------------------------
 -- ITAM.drStatuses, ITAM.drDots, ITAM.drActive
