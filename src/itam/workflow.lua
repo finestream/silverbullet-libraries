@@ -311,9 +311,28 @@ local function readSeals()
 			if ok and type(parsed) == "table" then data = parsed end
 		end
 	end
-	data.pages = data.pages or {}
+	-- entries a parsed table kept as null (a key set to nil once) are not seals
+	local pages = {}
+	for key, value in pairs(data.pages or {}) do
+		if type(value) == "table" then pages[key] = value end
+	end
+	data.pages = pages
 	data.acks = data.acks or {}
 	return data
+end
+
+-----------------------------------------------------------------------
+-- without(tbl, key)
+--
+-- A copy of a table without one key. Assigning nil to a key of a table
+-- that was parsed would leave `key: null` in the page.
+-----------------------------------------------------------------------
+local function without(tbl, key)
+	local out = {}
+	for k, v in pairs(tbl or {}) do
+		if k ~= key then out[k] = v end
+	end
+	return out
 end
 
 -----------------------------------------------------------------------
@@ -399,7 +418,7 @@ local function setSeal(run, name, entry)
 		data.journal = data.journal or { run = run.id }
 		addEntry(data.journal, { kind = "seal", name = name, existed = data.pages[name] ~= nil, old = data.pages[name] })
 	end
-	data.pages[name] = entry
+	if entry == nil then data.pages = without(data.pages, name) else data.pages[name] = entry end
 	writeSeals(data)
 end
 
@@ -470,9 +489,15 @@ function ITAM.rewind()
 	end
 	local data = readSeals()
 	for _, entry in ipairs(seals) do
-		if entry.existed then data.pages[entry.name] = entry.old else data.pages[entry.name] = nil end
+		if entry.kind == "nextId" then
+			if entry.existed then data.nextId = entry.old else data.nextId = nil end
+		elseif entry.existed then
+			data.pages[entry.name] = entry.old
+		else
+			data.pages = without(data.pages, entry.name)
+		end
 	end
-	data.journal = nil
+	data = without(data, "journal")
 	writeSeals(data)
 	return #entries
 end
@@ -912,7 +937,9 @@ local function putArchive(ctx, name, text)
 end
 
 function ITAM.actions.assignId(ctx)
-	if ctx.fm.id == nil then ctx.setFrontmatter(ctx.page, { id = ITAM.drNextId() }) end
+	if ctx.fm.id == nil then
+		ctx.setFrontmatter(ctx.page, { id = ctx.nextId and ctx.nextId() or ITAM.drNextId() })
+	end
 end
 
 -----------------------------------------------------------------------
@@ -1015,6 +1042,7 @@ function ITAM.actions.archiveSelf(folder, status)
 		local state = status or ctx.to
 		local name = folder .. shortOf(ctx.original) .. " v" .. versionOf(ctx.fm)
 		putArchive(ctx, name, ITAM.setFrontmatter(ctx.text, { status = state }))
+		ctx.leaveTo = name
 		ctx.delete(ctx.page)
 		ctx.page = nil
 		ctx.archived = name
@@ -1037,6 +1065,7 @@ function ITAM.actions.archiveCurrent(folder, status)
 		local text = readText(current)
 		local name = folder .. shortOf(current) .. " v" .. versionOf(parseFrontmatter(text))
 		putArchive(ctx, name, ITAM.setFrontmatter(text, { status = status }))
+		ctx.leaveTo = ctx.page
 		ctx.delete(current)
 		if stateOf(status).sealed then ctx.seal(name) end
 		if ctx.page then
@@ -1056,12 +1085,14 @@ end
 -----------------------------------------------------------------------
 -- ITAM.actions.moveTo(folder)
 --
--- Moves the page to `folder`, keeping the last part of its name. A
+-- Moves the page to `folder`, keeping the last part of its name; with
+-- `versioned` as "<name> v<version>", the name of an archive copy. A
 -- page of that name with another text is an error.
 -----------------------------------------------------------------------
-function ITAM.actions.moveTo(folder)
+function ITAM.actions.moveTo(folder, versioned)
 	return function(ctx)
 		local target = folder .. shortOf(ctx.page)
+		if versioned then target = target .. " v" .. versionOf(ctx.fm) end
 		if target == ctx.page then return end
 		local text = ctx.read(ctx.page)
 		local existing = readText(target)
@@ -1069,6 +1100,7 @@ function ITAM.actions.moveTo(folder)
 			error("cannot move to " .. target .. ": a page of that name exists")
 		end
 		if not existing then ctx.write(target, text) end
+		ctx.leaveTo = target
 		ctx.delete(ctx.page)
 		ctx.moved = { from = ctx.page, to = target }
 		ctx.page = target
@@ -1227,12 +1259,25 @@ local function makeCtx(run, transition)
 	function ctx.delete(name)
 		beforeWrite(run)
 		journalPage(run, name)
+		-- the editor must not hold the page when it goes: its autosave would write it back
+		if openPage() == name and ITAM.leave then pcall(ITAM.leave, name, ctx.leaveTo) end
 		removePage(name)
 		if readSeals().pages[name] then setSeal(run, name, nil) end
 	end
 	function ctx.seal(name)
 		beforeWrite(run)
 		doSeal(run, name, ctx.me)
+	end
+	-- the next id: counted in the seals page (journaled), because the index lags behind a run
+	function ctx.nextId()
+		beforeWrite(run)
+		local data = readSeals()
+		local id = ITAM.drNextId()
+		if tonumber(data.nextId) and tonumber(data.nextId) > id then id = tonumber(data.nextId) end
+		addEntry(data.journal, { kind = "nextId", existed = data.nextId ~= nil, old = data.nextId })
+		data.nextId = id + 1
+		writeSeals(data)
+		return id
 	end
 	function ctx.unseal(name)
 		beforeWrite(run)
@@ -1321,7 +1366,7 @@ local function attempt(run, transition)
 	if ran then
 		if run.wrote then
 			local data = readSeals()
-			data.journal = nil
+			data = without(data, "journal")
 			writeSeals(data)
 		end
 		return "ok"
@@ -1355,6 +1400,20 @@ function ITAM.available(name, opts)
 		end
 	end
 	return list
+end
+
+-----------------------------------------------------------------------
+-- ITAM.leave(name, to)
+--
+-- Called before a run deletes the page open in the editor: the editor
+-- goes to `to` (the page the run moves it to), else the decisions index
+-- page, else the index, so that its autosave does not write the page
+-- back. Replaceable (test/workflow.sh).
+-----------------------------------------------------------------------
+function ITAM.leave(name, to)
+	local target = to or ITAM.config().dr.tagPage or "index"
+	if target == name then target = "index" end
+	editor.navigate(target)
 end
 
 -----------------------------------------------------------------------
@@ -1409,6 +1468,8 @@ function ITAM.run(name, transitionName, opts)
 		if result ~= "changed" then break end
 	end
 	ITAM.running = false
+	-- the bar draws itself again
+	pcall(event.dispatch, "itam:refresh", {})
 	if result == "ok" then
 		-- the editor keeps the text of the open page it compares changes with (bar.lua)
 		if ITAM.onRun then pcall(ITAM.onRun, name, finalPage) end
@@ -1493,7 +1554,7 @@ describeAction("deleteDraft", function(opts)
 end)
 describeAction("archiveSelf", function(folder, status) return { folder = folder, reaches = status } end)
 describeAction("archiveCurrent", function(folder, status) return { folder = folder, reaches = status } end)
-describeAction("moveTo", function(folder) return { folder = folder } end)
+describeAction("moveTo", function(folder) return { folder = folder, label = labelOf("moveTo", folder) } end)
 describeAction("copyToDraft", function(folder) return { folder = folder } end)
 describeAction("inform", function(role) return { role = role or "informed", label = labelOf("inform", role or "informed") } end)
 
@@ -1649,7 +1710,7 @@ ITAM.workflows.default = {
 		{ name = "modify", from = "accepted", to = "draft",
 			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft }, actions = { act.copyToDraft("Decision/Drafts/"), act.newVersion } },
 		{ name = "retire", from = "accepted", to = "deprecated",
-			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft }, actions = { act.moveTo("Decision/Archive/"), act.relink } },
+			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft }, actions = { act.moveTo("Decision/Archive/", true), act.relink } },
 	},
 }
 
