@@ -353,8 +353,8 @@ check(string.find(proposals, "[[review:Proposals/1 - Garden|Proposals/1 - Garden
 '
 
 case_ "virtual page health:<detail>, and the remark function" '
-local page = space.readPage("health:conflicts")
-check(type(page) == "string" and string.find(page, "# Health: conflicts", 1, true) == 1, "health:conflicts is a page")
+local page = utilities.healthPage("conflicts")
+check(type(page) == "string" and string.find(page, "# Health: conflicts", 1, true) == 1, "the page of health:conflicts")
 check(type(page) == "string" and string.find(page, "[[Conflict demo]]", 1, true) ~= nil, "it lists the conflict")
 check(type(utilities.remark) == "function", "utilities.remark")
 '
