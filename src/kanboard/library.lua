@@ -252,10 +252,9 @@ function Library.currentTask()
     ]]
 	if # tasks ~= 1 then
 		Library.notify(Library.ERROR, "Expected exactly one task, found " .. # tasks .. ".")
-		-- return nil
 	end
 	local task = tasks[1]
-	if task ~= nil and task ~= {} then
+	if task ~= nil then
 		return {
 			start = task.pos,
 			finish = task.toPos,

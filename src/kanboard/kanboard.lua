@@ -105,6 +105,25 @@ function Kanboard.checkResponse(response)
 end
 
 -----------------------------------------------------------------------
+-- call(method, params, failure)
+--
+-- Kanboard.rpc plus Kanboard.checkResponse: the pattern every call site
+-- follows.
+--
+-- Returns:
+--   the response, or nil after showing `failure` as an error when the
+--   call failed. The result is response.body.result.
+-----------------------------------------------------------------------
+function Kanboard.call(method, params, failure)
+	local response = Kanboard.rpc(method, params)
+	if not Kanboard.checkResponse(response) then
+		Library.notify(Library.ERROR, failure)
+		return nil
+	end
+	return response
+end
+
+-----------------------------------------------------------------------
 -- sendTask()
 --
 -- Sends the current SilverBullet task to Kanboard.
@@ -143,36 +162,27 @@ function Kanboard.sendTask(projectId, swimlaneId)
 	if swimlaneId ~= nil and swimlaneId ~= "" and tostring(swimlaneId) ~= "0" then
 		params.swimlane_id = swimlaneId
 	end
-	local response = Kanboard.rpc("createTask", params)
-	local taskId
-	if Kanboard.checkResponse(response) then
-		taskId = response.body.result
-	else
-		Library.notify(Library.ERROR, "Unable to create Kanboard task.")
+	local created = Kanboard.call("createTask", params, "Unable to create Kanboard task.")
+	if not created then
 		return
 	end
+	local taskId = created.body.result
 
 	-- 4. Close the task if required.
 	if task.status == "x" or task.status == "X" then
-		response = Kanboard.rpc("closeTask", {
-			task_id = taskId
-		})
-		if not Kanboard.checkResponse(response) then
-			Library.notify(Library.ERROR, "Unable to close Kanboard task.")
+		if not Kanboard.call("closeTask", { task_id = taskId }, "Unable to close Kanboard task.") then
 			return
 		end
 	end
 
 	-- 5. Update the KB task with a permanent link to the SB page.
-	response = Kanboard.rpc("createExternalTaskLink", {
-		task_id = taskId,
-		url = config.get("kanboard").sbBaseUrl .. "/pageId:" .. pageId,
-		dependency = "related",
-		type = "weblink",
-		title = "SB Context"
-	})
-	if not Kanboard.checkResponse(response) then
-		Library.notify(Library.ERROR, "Unable to link Kanboard task to SilverBullet.")
+	if not Kanboard.call("createExternalTaskLink", {
+			task_id = taskId,
+			url = config.get("kanboard").sbBaseUrl .. "/pageId:" .. pageId,
+			dependency = "related",
+			type = "weblink",
+			title = "SB Context"
+		}, "Unable to link Kanboard task to SilverBullet.") then
 		return
 	end
 
@@ -184,11 +194,8 @@ function Kanboard.sendTask(projectId, swimlaneId)
 	Library.setFrontmatter("pageId", pageId, false)
 
 	-- 8. Add the task to the local cache.
-	local kbTaskResponse = Kanboard.rpc("getTask", {
-		task_id = taskId
-	})
-	if not Kanboard.checkResponse(kbTaskResponse) then
-		Library.notify(Library.ERROR, "Unable to retrieve Kanboard task.")
+	local kbTaskResponse = Kanboard.call("getTask", { task_id = taskId }, "Unable to retrieve Kanboard task.")
+	if not kbTaskResponse then
 		return
 	end
 	Kanboard.updateCache(projectId, kbTaskResponse.body.result)
@@ -203,71 +210,22 @@ end
 -- Returns a table with project, columns and categories.
 -----------------------------------------------------------------------
 function Kanboard.getReferenceData(projectId)
-	-- Retrieve project
-	local response = Kanboard.rpc("getProjectById", {
-		project_id = projectId
-	})
-	local project
-	if Kanboard.checkResponse(response) then
-		project = response.body.result
-	else
-		Library.notify(Library.ERROR, "Unable to retrieve project.")
-		return
+	local reference = {}
+	-- field of the result (it names the error message too), Kanboard method
+	for _, part in ipairs({
+		{ "project", "getProjectById" },
+		{ "columns", "getColumns" },
+		{ "categories", "getAllCategories" },
+		{ "swimlanes", "getAllSwimlanes" },
+		{ "users", "getProjectUsers" }
+	}) do
+		local response = Kanboard.call(part[2], { project_id = projectId }, "Unable to retrieve " .. part[1] .. ".")
+		if not response then
+			return
+		end
+		reference[part[1]] = response.body.result
 	end
-
-	-- Retrieve columns
-	local response = Kanboard.rpc("getColumns", {
-		project_id = projectId
-	})
-	local columns = {}
-	if Kanboard.checkResponse(response) then
-		columns = response.body.result
-	else
-		Library.notify(Library.ERROR, "Unable to retrieve columns.")
-		return
-	end
-
-	-- Retrieve categories
-	response = Kanboard.rpc("getAllCategories", {
-		project_id = projectId
-	})
-	local categories = {}
-	if Kanboard.checkResponse(response) then
-		categories = response.body.result
-	else
-		Library.notify(Library.ERROR, "Unable to retrieve categories.")
-		return
-	end
-
-	-- Retrieve swimlanes
-	local swimlaneResponse = Kanboard.rpc("getAllSwimlanes", {
-		project_id = projectId
-	})
-	local swimlanes = {}
-	if Kanboard.checkResponse(swimlaneResponse) then
-		swimlanes = swimlaneResponse.body.result
-	else
-		Library.notify(Library.ERROR, "Unable to retrieve swimlanes.")
-		return
-	end
-
-	-- Retrive users
-	local userResponse = Kanboard.rpc("getProjectUsers", { project_id = projectId })
-	local users = {}
-	if Kanboard.checkResponse(userResponse) then
-		users = userResponse.body.result
-	else
-		Library.notify(Library.ERROR, "Unable to retrieve users.")
-		return
-	end
-
-	return {
-		project = project,
-		columns = columns,
-		categories = categories,
-		swimlanes = swimlanes,
-		users = users
-	}
+	return reference
 end
 
 -----------------------------------------------------------------------
@@ -287,16 +245,11 @@ end
 -----------------------------------------------------------------------
 function Kanboard.updateCache(projectId, kbTask)
 	-- Retrieve project.
-	local response = Kanboard.rpc("getProjectById", {
-		project_id = projectId
-	})
-	local project = {}
-	if Kanboard.checkResponse(response) then
-		project = response.body.result
-	else
-		Library.notify(Library.ERROR, "Unable to retrieve project.")
+	local response = Kanboard.call("getProjectById", { project_id = projectId }, "Unable to retrieve project.")
+	if not response then
 		return
 	end
+	local project = response.body.result
 
 	local reference = Kanboard.getReferenceData(projectId)
 
@@ -312,7 +265,7 @@ function Kanboard.updateCache(projectId, kbTask)
 		Library.notify(Library.DEBUG, "Kanboarddebug: cache Age =" ..
 			age .. " now =" .. os.time() .. " lastSync =" .. tostring(cacheMeta[1].lastSync))
 		if age > config.get("kanboard").sbCacheRefreshHours * 3600 then
-			Kanboard.updateAllCaches() -- here we trigger a full rebuild of all caches, to avoid loosing closed tasks.make
+			Kanboard.updateAllCaches() -- here we trigger a full rebuild of all caches, to avoid losing closed tasks.
 			return
 		end
 	end
@@ -320,22 +273,17 @@ function Kanboard.updateCache(projectId, kbTask)
 end
 
 -----------------------------------------------------------------------
--- rebuildCache(project, cachePage, columns, categories)
+-- rebuildCache(project, cachePage, reference)
 --
 -- Rebuilds a project's cache from Kanboard.
 -----------------------------------------------------------------------
 function Kanboard.rebuildCache(project, cachePage, reference)
 	-- Retrieve all tasks.
-	local response = Kanboard.rpc("getAllTasks", {
-		project_id = project.id
-	})
-	local tasks
-	if Kanboard.checkResponse(response) then
-		tasks = response.body.result
-	else
-		Library.notify(Library.ERROR, "Unable to retrieve tasks.")
+	local response = Kanboard.call("getAllTasks", { project_id = project.id }, "Unable to retrieve tasks.")
+	if not response then
 		return
 	end
+	local tasks = response.body.result
 
 	-- Build page.
 	local page = {}
@@ -369,7 +317,7 @@ function Kanboard.rebuildCache(project, cachePage, reference)
 end
 
 -----------------------------------------------------------------------
--- updateCacheEntry(kbTask, cachePage, columns, categories)
+-- updateCacheEntry(kbTask, cachePage, reference)
 --
 -- Updates or appends a single cache entry.
 -----------------------------------------------------------------------
@@ -385,7 +333,7 @@ function Kanboard.updateCacheEntry(kbTask, cachePage, reference)
 	local tasks = query [[
         from index.tag "task"
         where page == cachePage
-          and kbId == tostring(kbTask.id)
+          and kbId == tonumber(kbTask.id)
     ]]
 	local text = space.readPage(cachePage)
 	if # tasks == 0 then
@@ -393,7 +341,8 @@ function Kanboard.updateCacheEntry(kbTask, cachePage, reference)
 	elseif # tasks == 1 then
 		-- Replace.
 		local task = tasks[1]
-		text = text:sub(1, task.pos - 1) .. entry .. text:sub(task.toPos + 1)
+		-- pos is the 0-based offset of the list marker, so the text before it is sub(1, pos)
+		text = text:sub(1, task.pos) .. entry .. text:sub(task.toPos + 1)
 	else
 		Library.notify(Library.ERROR, "Cache contains duplicate kbId - perform a full update" .. kbTask.id)
 		return
@@ -402,19 +351,28 @@ function Kanboard.updateCacheEntry(kbTask, cachePage, reference)
 end
 
 -----------------------------------------------------------------------
+-- Kanboard.findById(list, id)
+--
+-- Returns the entry of a reference data list (columns, categories,
+-- swimlanes) whose id is `id`, or nil: Kanboard's id "0" means "none".
+-----------------------------------------------------------------------
+function Kanboard.findById(list, id)
+	if id == "0" then
+		return nil
+	end
+	local _, found = table.find(list, function(entry)
+		return entry.id == id
+	end)
+	return found
+end
+
+-----------------------------------------------------------------------
 -- Kanboard.getCategory(reference, categoryId)
 --
 -- Retrieves a category by its ID from the reference data.
 -----------------------------------------------------------------------
 function Kanboard.getCategory(reference, categoryId)
-	if categoryId ~= "0" then
-		local category
-		_, category = table.find(reference.categories, function(category)
-			return category.id == categoryId
-		end)
-		return category
-	end
-	return nil
+	return Kanboard.findById(reference.categories, categoryId)
 end
 
 -----------------------------------------------------------------------
@@ -423,30 +381,7 @@ end
 -- Retrieves a swimlane by its ID from the reference data.
 -----------------------------------------------------------------------
 function Kanboard.getSwimlane(reference, swimlaneId)
-	if swimlaneId ~= "0" then
-		local swimlane
-		_, swimlane = table.find(reference.swimlanes, function(swimlane)
-			return swimlane.id == swimlaneId
-		end)
-		return swimlane
-	end
-	return nil
-end
-
------------------------------------------------------------------------
--- Kanboard.getSwimlaneAtPosition(reference, position)
---
--- Retrieves a swimlane by its Position from the reference data.
------------------------------------------------------------------------
-function Kanboard.getSwimlaneAtPosition(reference, position)
-	if position ~= "0" then
-		local swimlane
-		_, swimlane = table.find(reference.swimlanes, function(swimlane)
-			return swimlane.position == position
-		end)
-		return swimlane
-	end
-	return nil
+	return Kanboard.findById(reference.swimlanes, swimlaneId)
 end
 
 -----------------------------------------------------------------------
@@ -455,30 +390,7 @@ end
 -- Retrieves a column by its ID from the reference data.
 -----------------------------------------------------------------------
 function Kanboard.getColumn(reference, columnId)
-	if columnId ~= "0" then
-		local column
-		_, column = table.find(reference.columns, function(column)
-			return column.id == columnId
-		end)
-		return column
-	end
-	return nil
-end
-
------------------------------------------------------------------------
--- Kanboard.getColumnAtPosition(reference, position)
---
--- Retrieves a column by its Position from the reference data.
------------------------------------------------------------------------
-function Kanboard.getColumnAtPosition(reference, position)
-	if position ~= "0" then
-		local column
-		_, column = table.find(reference.columns, function(column)
-			return column.position == position
-		end)
-		return column
-	end
-	return nil
+	return Kanboard.findById(reference.columns, columnId)
 end
 
 -----------------------------------------------------------------------
@@ -487,8 +399,7 @@ end
 -- Retrieves a user name by their ID from the reference data.
 -----------------------------------------------------------------------
 function Kanboard.getUserName(reference, userId)
-	local user
-	return (reference.users)[userId]
+	return reference.users[userId]
 end
 
 -----------------------------------------------------------------------
@@ -523,18 +434,14 @@ function Kanboard.buildCacheEntry(task, reference)
 	end
 
 	-- Build Tags
-	local tagList = {}
-	local response = Kanboard.rpc("getTaskTags", { task_id = task.id })
-	local tags
-	if Kanboard.checkResponse(response) then
-		tags = response.body.result
-		for _, tag in pairs(tags) do
-			tag = tag:gsub("[<>]", "") -- Remove any angle brackets from the tag to avoid issues with tags in angle brackets.
-			table.insert(tagList, "#<" .. tag .. ">")
-		end
-	else
-		Library.notify(Library.ERROR, "Unable to retrieve task tags.")
+	local response = Kanboard.call("getTaskTags", { task_id = task.id }, "Unable to retrieve task tags.")
+	if not response then
 		return nil
+	end
+	local tagList = {}
+	for _, tag in pairs(response.body.result) do
+		tag = Library.escapePattern(tag) -- angle brackets cannot be escaped in a tag
+		table.insert(tagList, "#<" .. tag .. ">")
 	end
 
 	-- Build description
@@ -542,51 +449,54 @@ function Kanboard.buildCacheEntry(task, reference)
 
 	-- Build attributes
 	local attributes = {}
-	Kanboard.addAttribute(attributes, "kbId", task.id)
-	if task.category_id ~= 0 and task.category_id ~= "0" then
-		Kanboard.addAttribute(attributes, "category", (Kanboard.getCategory(reference, task.category_id))["name"])
+	local function add(name, value)
+		Kanboard.addAttribute(attributes, name, value)
 	end
-	Kanboard.addAttribute(attributes, "categoryId", task.category_id)
-	Kanboard.addAttribute(attributes, "priority", task.score)
-	Kanboard.addAttribute(attributes, "project", reference.project.name)
-	Kanboard.addAttribute(attributes, "projectId", task.project_id)
-	Kanboard.addAttribute(attributes, "column", (Kanboard.getColumn(reference, task.column_id))["title"])
-	Kanboard.addAttribute(attributes, "columnId", task.column_id)
-	Kanboard.addAttribute(attributes, "createdRaw", task.date_creation)
-	Kanboard.addAttribute(attributes, "created", os.date("%Y-%m-%d %H:%M:%S", task.date_creation))
-	Kanboard.addAttribute(attributes, "dueRaw", task.date_due)
-	Kanboard.addAttribute(attributes, "due", os.date("%Y-%m-%d %H:%M:%S", task.date_due))
-	Kanboard.addAttribute(attributes, "modifiedRaw", task.date_modification)
-	Kanboard.addAttribute(attributes, "modified", os.date("%Y-%m-%d %H:%M:%S", task.date_modification))
-	Kanboard.addAttribute(attributes, "movedRaw", task.date_moved)
-	Kanboard.addAttribute(attributes, "moved", os.date("%Y-%m-%d %H:%M:%S", task.date_moved))
-	Kanboard.addAttribute(attributes, "startedRaw", task.date_started)
-	Kanboard.addAttribute(attributes, "started", os.date("%Y-%m-%d %H:%M:%S", task.date_started))
-	Kanboard.addAttribute(attributes, "completedRaw", task.date_completed)
-	Kanboard.addAttribute(attributes, "completed", os.date("%Y-%m-%d %H:%M:%S", task.date_completed))
-	Kanboard.addAttribute(attributes, "color", task.color_id)
+	-- the name of a category, user, ...: only when the id is not Kanboard's 0 ("none")
+	local function addNamed(name, id, lookup)
+		if id ~= 0 and id ~= "0" then
+			add(name, lookup(id))
+		end
+	end
+	-- a Kanboard timestamp as it is, and as a date
+	local function addDate(name, timestamp)
+		add(name .. "Raw", timestamp)
+		add(name, os.date("%Y-%m-%d %H:%M:%S", timestamp))
+	end
+
+	add("kbId", task.id)
+	addNamed("category", task.category_id, function(id) return Kanboard.getCategory(reference, id)["name"] end)
+	add("categoryId", task.category_id)
+	add("priority", task.score)
+	add("project", reference.project.name)
+	add("projectId", task.project_id)
+	add("column", Kanboard.getColumn(reference, task.column_id)["title"])
+	add("columnId", task.column_id)
+	addDate("created", task.date_creation)
+	addDate("due", task.date_due)
+	addDate("modified", task.date_modification)
+	addDate("moved", task.date_moved)
+	addDate("started", task.date_started)
+	addDate("completed", task.date_completed)
+	add("color", task.color_id)
 	-- TODO add colorBackground and colorBorder
-	if task.owner_id ~= 0 and task.owner_id ~= "0" then
-		Kanboard.addAttribute(attributes, "owner", (Kanboard.getUserName(reference, task.owner_id)))
-	end
-	Kanboard.addAttribute(attributes, "ownerId", task.owner_id)
-	if task.creator_id ~= 0 and task.creator_id ~= "0" then
-		Kanboard.addAttribute(attributes, "creator", (Kanboard.getUserName(reference, task.creator_id)))
-	end
-	Kanboard.addAttribute(attributes, "creatorId", task.creator_id)
-	Kanboard.addAttribute(attributes, "position", task.position)
-	Kanboard.addAttribute(attributes, "swimlane", (Kanboard.getSwimlane(reference, task.swimlane_id))["name"])
-	Kanboard.addAttribute(attributes, "swimlaneId", task.swimlane_id)
-	Kanboard.addAttribute(attributes, "recurrenceStatus", task.recurrence_status)
-	Kanboard.addAttribute(attributes, "recurrenceBasedate", task.recurrence_basedate)
-	Kanboard.addAttribute(attributes, "recurrenceChild", task.recurrence_child)
-	Kanboard.addAttribute(attributes, "recurrenceFactor", task.recurrence_factor)
-	Kanboard.addAttribute(attributes, "recurrenceParent", task.recurrence_parent)
-	Kanboard.addAttribute(attributes, "recurrenceTimeframe", task.recurrence_timeframe)
-	Kanboard.addAttribute(attributes, "recurrenceTrigger", task.recurrence_trigger)
-	Kanboard.addAttribute(attributes, "pageId", task.reference)
-	Kanboard.addAttribute(attributes, "timeEstimated", task.time_estimated)
-	Kanboard.addAttribute(attributes, "timeSpent", task.time_spent)
+	addNamed("owner", task.owner_id, function(id) return Kanboard.getUserName(reference, id) end)
+	add("ownerId", task.owner_id)
+	addNamed("creator", task.creator_id, function(id) return Kanboard.getUserName(reference, id) end)
+	add("creatorId", task.creator_id)
+	add("position", task.position)
+	add("swimlane", Kanboard.getSwimlane(reference, task.swimlane_id)["name"])
+	add("swimlaneId", task.swimlane_id)
+	add("recurrenceStatus", task.recurrence_status)
+	add("recurrenceBasedate", task.recurrence_basedate)
+	add("recurrenceChild", task.recurrence_child)
+	add("recurrenceFactor", task.recurrence_factor)
+	add("recurrenceParent", task.recurrence_parent)
+	add("recurrenceTimeframe", task.recurrence_timeframe)
+	add("recurrenceTrigger", task.recurrence_trigger)
+	add("pageId", task.reference)
+	add("timeEstimated", task.time_estimated)
+	add("timeSpent", task.time_spent)
 
 	return string.format("* [%s] %s ([KB](%s)) %s %s", status, task.title, task.url, table.concat(tagList, " "),
 		table.concat(attributes, " "))
@@ -635,6 +545,15 @@ function Kanboard.closeTasks()
 	local movedCount = 0
 	local failedCount = 0
 
+	-- true when the call went through; a failed one is counted
+	local function attempt(method, params)
+		if Kanboard.checkResponse(Kanboard.rpc(method, params)) then
+			return true
+		end
+		failedCount = failedCount + 1
+		return false
+	end
+
 	for _, task in ipairs(closedTasks) do
 		-- Validate that the task is still in kanboard
 		local taskResponse = Kanboard.rpc("getTask", { task_id = task.kbId })
@@ -649,35 +568,24 @@ function Kanboard.closeTasks()
 			-- Get the last column id if required
 			local lastColumnId = nil
 			if cfg.kbMoveDone then
-				local columnsResponse = Kanboard.rpc("getColumns", { project_id = kbTask.project_id })
-				if not Kanboard.checkResponse(columnsResponse) then
-					Library.notify(Library.ERROR, "Unable to retrieve columns.")
+				local columnsResponse = Kanboard.call("getColumns", { project_id = kbTask.project_id },
+					"Unable to retrieve columns.")
+				if not columnsResponse then
 					return
 				end
-				local columns = columnsResponse.body.result
-				lastColumnId = Kanboard.getLastColumnId(columns)
+				lastColumnId = Kanboard.getLastColumnId(columnsResponse.body.result)
 			end
-			if lastColumnId then
-				local moveResponse = Kanboard.rpc("moveTaskPosition", {
+			if lastColumnId and attempt("moveTaskPosition", {
 					project_id = kbTask.project_id,
 					swimlane_id = kbTask.swimlane_id,
 					task_id = task.kbId,
 					column_id = lastColumnId,
 					position = 1
-				})
-				if Kanboard.checkResponse(moveResponse) then
-					movedCount = movedCount + 1
-				else
-					failedCount = failedCount + 1
-				end
+				}) then
+				movedCount = movedCount + 1
 			end
-			if cfg.kbCloseDone then
-				local closeResponse = Kanboard.rpc("closeTask", { task_id = task.kbId })
-				if Kanboard.checkResponse(closeResponse) then
-					closedCount = closedCount + 1
-				else
-					failedCount = failedCount + 1
-				end
+			if cfg.kbCloseDone and attempt("closeTask", { task_id = task.kbId }) then
+				closedCount = closedCount + 1
 			end
 		end
 	end
