@@ -279,8 +279,50 @@ needs no code: `security = "@carla"` on an area, `resolve("security")` at
 submit and `quorum("approve", "security")` on accept (plus a transition for
 `isIn("security")` to vote).
 
-The bar, the questions on a sealed page, the detection page and the diagram
-follow in later changes. Read once when the library loads (`System: Reload`).
+The detection page and the diagram follow in a later change. Read once when
+the library loads (`System: Reload`).
+
+#### the bar, the commands and the first change to a sealed page
+
+With a workflow in use, every `dr` page shows a bar on top (a view with
+`dock = "page-top"`): the state, the version, the seal (✓ sealed, ⚠ changed
+since sealed, ✎ not sealed), the votes so far ("2 of 3 voted", counted for the
+role of the quorum/majority/allVoted condition of the state), the people of every
+role the workflow names (so after `resolve` the exact deciders), and one button
+per manual transition. A button of a transition that is refused is disabled and
+shows the reason of the condition as its tooltip. Every manual transition is
+also a command, `ITAM: <transition name>`, which refuses with the reason when it
+is not available on the current page. A transition started from the bar or a
+command does not ask the question below; when it ends on another page (a new
+draft, a page moved to another folder) the editor goes there.
+
+The first change to a page in a sealed state asks. When the page is loaded ITAM
+keeps its text in memory if it matches its seal (otherwise the bar shows ⚠ and no
+question is asked, as there is no verified text to put back). On the first
+change, whether typed, from a checkbox or from the frontmatter form,
+`editor.filterBox` offers:
+
+- each manual transition available to you whose target state is not sealed (in
+  the default workflow **modify**): the change moves to the new draft, and this
+  page gets the text kept in memory back. If the transition is refused the
+  change is put back;
+- **Open the draft**, when such a transition is blocked because a draft of the
+  decision exists (`noOpenDraft`): the page gets its text back and the draft
+  opens; the change is not kept, make it in the draft;
+- **Discard** (also Escape): the text kept in memory is put back.
+
+A page in `proposed` or in an archive state has no manual transition to a state
+that is not sealed, so it gets **Discard** only: it is read-only in the editor. A
+change during approval goes through **requestChanges**, which makes a new
+version of the draft. After a run that changes or re-seals the open page (a vote)
+the text kept in memory becomes the new sealed text, so **Discard** restores the
+version as it is now. No question is asked while ITAM changes pages, and none
+when SilverBullet reloads a page whose new text is its seal (changed by a run
+elsewhere). The change is moved to the draft as the new body plus every
+frontmatter key that differs except `status`, `version` and `approvals`;
+comments inside a changed frontmatter do not carry over. The dialog and the
+page-top view depend on SilverBullet 3.0.1's `editor.filterBox`, `event.listen`
+and `view.define`.
 
 ### when the configuration is read
 
