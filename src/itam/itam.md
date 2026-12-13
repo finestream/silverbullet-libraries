@@ -232,6 +232,17 @@ a decision in `Decision/Drafts/`, `Decision/Approved/` and `Decision/Archive/`.
   these record what was there in a journal in the seals page, and a failing
   action replays it backwards. A page that changed since the run read it makes
   the run start once more, then give up.
+- A manual transition may have `confirm`, next to `when` and `actions`: `true`
+  asks `retire "Offsite backups"?`, a string is the question, a function
+  `function(ctx) -> string|nil` returns it (nil: no question; it gets the `ctx`
+  of the conditions and writes nothing), missing or `false` asks nothing. The bar
+  and the `ITAM: <transition>` commands ask after the conditions hold (a
+  transition that would be refused is refused with its reason, without a
+  question); Cancel runs nothing and writes nothing. `ITAM.run` and the
+  first-change question never ask. The default workflow asks before **retire**:
+  `confirm = "Retire this decision? It leaves force and moves to the archive."`.
+  A `confirm` that is not `true`, `false`, a string or a function, or that is on
+  an automatic transition, refuses the workflow.
 - A vote counts only for the `version` and the text (without `approvals`) it was
   cast on. `version` is a whole number of 1 or more, missing counts as 1.
 - A state has the properties `dot`, `active`, `provisional`, `sealed` and

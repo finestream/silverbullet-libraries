@@ -21,6 +21,14 @@
 --                `function(ctx) -> ok, reason`, all must hold;
 --                `actions` a list of `function(ctx)`, called in order.
 --                An automatic transition (`auto = true`) has no button.
+--                `confirm` (optional, manual transitions only) asks
+--                before the bar or the command runs the transition,
+--                after the conditions hold: `true` asks `<name> "<page>"?`,
+--                a string is the question, a function `function(ctx) ->
+--                string|nil` returns it (nil: no question; it writes
+--                nothing); missing or false asks nothing. ITAM.run never
+--                asks. Example:
+--                  confirm = "Retire this decision? It leaves force and moves to the archive."
 --
 -- The engine (ITAM.run): a manual transition is checked and run, then
 -- the automatic transitions from the state it reached are evaluated in
@@ -620,7 +628,15 @@ function ITAM.checkWorkflow(wf)
 				end
 			end
 		end
+		local confirm = t.confirm
+		if confirm ~= nil and confirm ~= true and confirm ~= false
+			and type(confirm) ~= "string" and type(confirm) ~= "function" then
+			table.insert(errors, label .. ": confirm is not true, false, a string or a function")
+		end
 		if t.auto then
+			if confirm ~= nil and confirm ~= false then
+				table.insert(errors, label .. " is automatic and has nobody to ask (confirm)")
+			end
 			if t.when == nil or #t.when == 0 then
 				table.insert(errors, label .. " is automatic and has no conditions (when)")
 			end
@@ -1440,6 +1456,45 @@ function ITAM.available(name, opts)
 end
 
 -----------------------------------------------------------------------
+-- ITAM.confirmation(name, transitionName, opts)
+--
+-- What the person is asked before a manual transition (`confirm`), for
+-- the bar and the commands. The conditions come first: a transition that
+-- would be refused returns its reason and no question. Writes nothing.
+-- A `confirm` function that fails asks the generic question.
+--
+-- Returns: question, reason; the question is nil for no question, the
+-- reason is set when a condition does not hold (or there is no such
+-- transition)
+-----------------------------------------------------------------------
+function ITAM.confirmation(name, transitionName, opts)
+	opts = opts or {}
+	if not active then return nil, "no workflow is in use" end
+	local text = readText(name)
+	if not text then return nil, "the page " .. tostring(name) .. " does not exist" end
+	local state = parseFrontmatter(text).status
+	local transition = nil
+	for _, t in ipairs(active.transitions) do
+		if transition == nil and not t.auto and t.name == transitionName and t.from == state then transition = t end
+	end
+	if not transition then return nil, transitionName .. " is not available in state " .. tostring(state) end
+	local run = { page0 = name, page = name, startText = text, me = opts.me or identity.own(), opts = {}, entered = {} }
+	local ctx = makeCtx(run, transition)
+	local ok, reason = holds(ctx, transition.when)
+	if not ok then return nil, reason end
+	local confirm = transition.confirm
+	if not confirm then return nil, nil end
+	local generic = transitionName .. " \"" .. shortOf(name) .. "\"?"
+	if confirm == true then return generic, nil end
+	if type(confirm) == "string" then return confirm, nil end
+	ctx.refresh()
+	local called, question = pcall(confirm, ctx)
+	if not called then return generic, nil end
+	if type(question) == "string" and question ~= "" then return question, nil end
+	return nil, nil
+end
+
+-----------------------------------------------------------------------
 -- ITAM.leave(name, to)
 --
 -- Called before a run deletes the page open in the editor: the editor
@@ -1747,7 +1802,9 @@ ITAM.workflows.default = {
 		{ name = "modify", from = "accepted", to = "draft",
 			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft }, actions = { act.copyToDraft("Decision/Drafts/"), act.newVersion } },
 		{ name = "retire", from = "accepted", to = "deprecated",
-			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft }, actions = { act.moveTo("Decision/Archive/", true), act.relink } },
+			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft },
+			confirm = "Retire this decision? It leaves force and moves to the archive.",
+			actions = { act.moveTo("Decision/Archive/", true), act.relink } },
 	},
 }
 
