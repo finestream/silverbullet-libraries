@@ -28,8 +28,9 @@
 --                something to do instead. The bar evaluates all
 --                conditions of a manual transition: with a failing one
 --                that says `person` the button is hidden, otherwise a
---                failing transition is shown blocked and a click offers
---                the `offer` (and Cancel). Example:
+--                failing transition is shown blocked: with an `offer` as
+--                the offer's button, else muted, and a click opens a
+--                picker with the reason (and Cancel). Example:
 --                  function(ctx) return false, "Do X first.", { offer = { name = "Open X", page = "X" } } end
 --                `confirm` (optional, manual transitions only) asks
 --                before the bar or the command runs the transition,
@@ -43,11 +44,16 @@
 --                `destructive = true` (optional, manual transitions only)
 --                marks a transition with a large effect: it always asks
 --                (the `confirm` text, else the generic question, also
---                when a `confirm` function returns nil), the picker shows
---                a warning sign, a `destructive` chip and the danger
---                colour, and the bar button has the danger colour. The
---                check refuses a non-boolean, an automatic transition and
---                `confirm = false`.
+--                when a `confirm` function returns nil), and its option
+--                in the picker carries the prefix "⚠ " (SilverBullet's
+--                red OK, nothing more). The check refuses a non-boolean,
+--                an automatic transition and `confirm = false`.
+--                A blocked transition with an `offer` is drawn as the
+--                offer's button (the offer's name, the reason as tooltip;
+--                a click opens its page); of several offering the same
+--                page only the first. Typing on a sealed page runs the
+--                first manual transition from its state to a state that
+--                is not sealed, as the button does (ITAM.bar.invoke).
 --
 -- The engine (ITAM.run): a manual transition is checked and run, then
 -- the automatic transitions from the state it reached are evaluated in
@@ -1005,8 +1011,9 @@ function ITAM.cond.noOpenDraft(ctx)
 		if not stateOf(sibling.state).inForce then
 			local version = parseFrontmatter(readText(sibling.name) or "").version
 			local label = version ~= nil and ("Version " .. tostring(version) .. " is") or "A new version is"
+			local offer = version ~= nil and ("Continue working on version " .. tostring(version)) or "Continue working on the next version"
 			return false, label .. " open as a draft (" .. sibling.name .. "): make the change there, or delete the draft first.",
-				{ offer = { name = "Open the draft", page = sibling.name } }
+				{ offer = { name = offer, page = sibling.name } }
 		end
 	end
 	return true
@@ -1533,8 +1540,9 @@ end
 -- ITAM.available(name)
 --
 -- The manual transitions from the state of a page, for the bar and the
--- commands: a list of { name, to, ok, reason, hidden, offer, destructive,
--- question }; `ok` false with the reason of the first condition that does
+-- commands: a list of { name, to, ok, reason, hidden, offer, asOffer,
+-- destructive, question }; `asOffer`: a blocked entry that is the button
+-- of its offer (the first of those offering the same page); `ok` false with the reason of the first condition that does
 -- not hold. All conditions are evaluated: `hidden` when a failing one is
 -- about the person (see ITAM.cond), `offer` { name, page } what a failing
 -- one offers instead. An `ok` entry carries `question`, what is asked
@@ -1556,6 +1564,15 @@ function ITAM.available(name, opts)
 			table.insert(list, { name = t.name, to = t.to, ok = result.ok, reason = result.reason,
 				hidden = result.hidden, offer = result.offer, destructive = t.destructive == true,
 				question = result.ok and questionOf(ctx, t) or nil })
+		end
+	end
+	-- a blocked transition with an offer is drawn as the offer's button (its click opens the
+	-- offer's page); of several offering the same page only the first is
+	local seen = {}
+	for _, entry in ipairs(list) do
+		if not entry.ok and not entry.hidden and entry.offer and not seen[entry.offer.page] then
+			seen[entry.offer.page] = true
+			entry.asOffer = true
 		end
 	end
 	return list
@@ -1854,7 +1871,12 @@ ITAM.workflows.default = {
 			actions = { act.archiveCurrent("Decision/Archive/", "superseded"), act.moveTo("Decision/Approved/"),
 				act.resolve("informed"), act.inform("informed") } },
 		{ name = "modify", from = "accepted", to = "draft",
-			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft }, actions = { act.copyToDraft("Decision/Drafts/"), act.newVersion } },
+			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft },
+			confirm = function(ctx)
+				local version = tonumber(parseFrontmatter(readText(ctx.page) or "").version) or 1
+				return "Start version " .. tostring(version + 1) .. " as a draft? This version stays in force."
+			end,
+			actions = { act.copyToDraft("Decision/Drafts/"), act.newVersion } },
 		{ name = "retire", from = "accepted", to = "deprecated",
 			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft },
 			destructive = true,
