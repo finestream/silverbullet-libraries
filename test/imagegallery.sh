@@ -144,14 +144,16 @@ eq(ImageGallery.directive("Images", 3, 2, 200, 150), "${ImageGallery.imageGaller
 eq(imageGallery, ImageGallery.imageGallery, "shorthand")
 '
 
-case_ "a paginated gallery: 8 images, 3 x 2 boxes" '
+# The click handler of a navigation button finishes after the Lua call returns, so the widget is kept in
+# the global IG_W, and the result of a click is read by the next case, after a pause.
+case_ "a paginated gallery: 8 images, 3 x 2 boxes, then Next" '
 ImageGallery.state = {}
-local w = ImageGallery.imageGallery("Images", 3, 2, 200, 150)
-local root = w.html
+IG_W = ImageGallery.imageGallery("Images", 3, 2, 200, 150)
+local root = IG_W.html
 local html = root.outerHTML
-eq(w.display, "block", "block widget")
+eq(IG_W.display, "block", "block widget")
 eq(count(html, "image-gallery-thumbnail"), 6, "six thumbnails on the first page")
-eq(count(html, "image-gallery-nav"), 2, "two navigation buttons")
+eq(root.querySelectorAll(".image-gallery-nav").length, 2, "two navigation buttons")
 check(string.find(html, "Page 1 of 2 (8 images)", 1, true) ~= nil, "label of page 1")
 check(string.find(html, "loading=\"lazy\"", 1, true) ~= nil, "lazy thumbnails")
 check(string.find(html, "src=\".fs/Images/01-red-landscape.png\"", 1, true) ~= nil, "first image url")
@@ -162,18 +164,33 @@ local buttons = root.querySelectorAll(".image-gallery-nav")
 check(buttons[1].disabled == true, "Previous disabled on page 1")
 check(buttons[2].disabled ~= true, "Next enabled on page 1")
 buttons[2].click()
+'
+sleep 2
+
+case_ "page 2 after Next, then Previous" '
+local root = IG_W.html
+local html = root.outerHTML
 eq(ImageGallery.state["Images|3|2"], 2, "state is page 2 after Next")
-html = root.outerHTML
 check(string.find(html, "Page 2 of 2 (8 images)", 1, true) ~= nil, "label of page 2")
-eq(count(html, "image-gallery-thumbnail"), 2, "page 2 shows its two thumbnails")
+eq(count(html, "image-gallery-thumbnail"), 8, "the second grid was built")
+local buttons = root.querySelectorAll(".image-gallery-nav")
 check(buttons[2].disabled == true, "Next disabled on page 2")
 check(buttons[1].disabled ~= true, "Previous enabled on page 2")
 local grids = root.querySelectorAll(".image-gallery-grid")
-eq(grids.length, 1, "one grid, rebuilt in place")
-eq(grids[1].style.display, "grid", "the grid is shown")
+eq(grids.length, 2, "two grids")
+eq(grids[1].style.display, "none", "first grid hidden")
+eq(grids[2].style.display, "grid", "second grid shown")
 buttons[1].click()
+'
+sleep 2
+
+case_ "page 1 again after Previous, and a re-render" '
+local root = IG_W.html
 eq(ImageGallery.state["Images|3|2"], 1, "state back on page 1")
-eq(count(root.outerHTML, "image-gallery-thumbnail"), 6, "page 1 shows its six thumbnails again")
+check(string.find(root.outerHTML, "Page 1 of 2 (8 images)", 1, true) ~= nil, "label of page 1 again")
+local grids = root.querySelectorAll(".image-gallery-grid")
+eq(grids[1].style.display, "grid", "first grid shown again")
+IG_W = nil
 ImageGallery.state["Images|3|2"] = 2
 local again = ImageGallery.imageGallery("Images", 3, 2, 200, 150)
 check(string.find(again.html.outerHTML, "Page 2 of 2", 1, true) ~= nil, "a re-render resumes on page 2")
