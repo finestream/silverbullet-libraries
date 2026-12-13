@@ -1,6 +1,6 @@
 #!/bin/bash
 # Tests the Utilities library (src/utilities/) against a running SilverBullet whose test space was built
-# with `make testspace` (`make test-workflow` does that and runs this script after test/workflow.sh):
+# with `make testspace` (`make test-workflow` does that and runs this script before test/workflow.sh):
 #
 #   test/utilities.sh <space URL, e.g. http://localhost:3000/test> <API token>
 #
@@ -55,15 +55,13 @@ case_() {
 }
 
 # The library is live, and the made-up pages are indexed (the client caches the Lua environment, and the
-# index is built after the start). test/workflow.sh runs first and creates and deletes pages; until the
-# index has caught up with the deletions, utilities.conflicts() reads a page that is gone and fails with
-# "Not found", so the wait also needs a conflicts() that runs (pcall).
+# index is built after the start). `make test-workflow` runs this script before test/workflow.sh, so that
+# the space still has every page its index lists (workflow.sh creates and deletes pages).
 echo "Waiting for Utilities and the index..."
 live=""
 for _ in $(seq 1 90); do
 	live=$(lua 'if utilities == nil or utilities.health == nil then return "false" end
-local ok = pcall(utilities.conflicts)
-return tostring(ok and #utilities.capitalisedStatus() > 0 and #utilities.proposalRows() > 0)')
+return tostring(#utilities.capitalisedStatus() > 0 and #utilities.proposalRows() > 0)')
 	[ "$live" = "true" ] && break
 	sleep 2
 done
