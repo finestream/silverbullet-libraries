@@ -497,7 +497,7 @@ function ITAM.rewind()
 			data.pages = without(data.pages, entry.name)
 		end
 	end
-	data.journal = nil
+	data = without(data, "journal")
 	writeSeals(data)
 	return #entries
 end
@@ -1366,7 +1366,7 @@ local function attempt(run, transition)
 	if ran then
 		if run.wrote then
 			local data = readSeals()
-			data.journal = nil
+			data = without(data, "journal")
 			writeSeals(data)
 		end
 		return "ok"
