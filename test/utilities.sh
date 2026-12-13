@@ -310,6 +310,21 @@ utilities.config = saved
 check(not has(off, "Conflict demo"), "markers are not read when the setting is off")
 '
 
+case_ "conflicts: a page the index lists but that cannot be read is skipped" '
+local saved = space.readPage
+space.readPage = function(name)
+	if name == "Notes/Garden" then error("Not found") end
+	return saved(name)
+end
+local ok, rows = pcall(utilities.conflicts)
+space.readPage = saved
+check(ok, "conflicts() does not fail: " .. tostring(rows))
+if ok then
+	check(has(rows, "[[Conflict demo]]"), "the other pages are still checked")
+	check(not has(rows, "Notes/Garden"), "the unreadable page is left out")
+end
+'
+
 case_ "invalidFrontmatter: a list of rows of three" '
 local rows = utilities.invalidFrontmatter()
 check(type(rows) == "table", "a list")
