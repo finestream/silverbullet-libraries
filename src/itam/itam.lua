@@ -432,14 +432,7 @@ end
 -- active (due for review). Read when the library loads, as the schemas
 -- are.
 -----------------------------------------------------------------------
-ITAM.drStatuses = drStatusNames
-ITAM.drDots = {}
-ITAM.drActive = {}
-for _, name in ipairs(drStatusNames) do
-	local definition = drStatusByName[name]
-	if definition.dot then ITAM.drDots[name] = definition.dot end
-	if definition.active then ITAM.drActive[name] = true end
-end
+ITAM.applyDrStates(drStatusNames, drStatusByName)
 
 -----------------------------------------------------------------------
 -- ITAM.drStatusOf(name)
