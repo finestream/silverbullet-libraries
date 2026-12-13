@@ -240,6 +240,45 @@ a decision in `Decision/Drafts/`, `Decision/Approved/` and `Decision/Archive/`.
   automatic transition without `when` or with `to = from` is refused: none is
   in use. `ITAM.checkWorkflow(workflow)` lists errors and information.
 
+#### roles and area defaults
+
+A **role** is the name of a frontmatter field that holds people: `deciders`,
+`informed`, or any you invent (`security`). People are written as one string of
+space-separated `@name`s, on the page (`deciders: "@anna @ben"`) and in the
+configuration (`dr.deciders = "@me"`). ITAM writes them quoted, because YAML
+cannot start a plain value with `@`. A comparison with `identity.own()` ignores
+the `@` and the case; a list of strings is read too.
+
+An entry of `dr.areas` is a name or a table with the name and the lists of the
+roles. Both forms may be mixed, and `ITAM.hint("areas")`, the schema and
+`validate` use the names only:
+
+```lua
+areas = {
+  "knowledge",
+  { name = "infrastructure", deciders = "@anna @ben", informed = "@ops" },
+  { name = "security",       deciders = "@carla",     informed = "@ops @audit" },
+}
+```
+
+A decision with `area: [infrastructure, security]` gets the union, without
+duplicates, of the list on the page and of every area: `deciders` `@anna @ben
+@carla`, `informed` `@ops @audit`. The action `ITAM.actions.resolve(role)` does
+this and writes the result into the page; the default workflow runs
+`resolve("deciders")` at **submit**, so the sealed page shows exactly who must
+approve and a later change of the configuration does not touch an approval
+under way, and `resolve("informed")` on entering **accepted**. `dr.deciders` is
+only the pre-fill of the template. A role nobody is in is left alone.
+
+Conditions and actions take the role as an argument:
+`ITAM.cond.isIn(role)`, `isOwnerOr(role)`, `hasRole(role)` (the page or, before
+`resolve`, its areas), `quorum(vote, role)`, `majority(vote, role)`,
+`allVoted(role)` and `ITAM.actions.requestVotes(role)`, `inform(role)`; where
+the role is left out it is `deciders` (`informed` for `inform`). A new role
+needs no code: `security = "@carla"` on an area, `resolve("security")` at
+submit and `quorum("approve", "security")` on accept (plus a transition for
+`isIn("security")` to vote).
+
 The bar, the questions on a sealed page, the detection page and the diagram
 follow in later changes. Read once when the library loads (`System: Reload`).
 

@@ -487,21 +487,7 @@ end
 -- A frontmatter value of people (one identity, several separated by
 -- commas or spaces, or a list) as a list of names without the "@"
 -----------------------------------------------------------------------
-local function identities(value)
-	local out = {}
-	local function add(text)
-		for part in string.gmatch(tostring(text), "[^,%s]+") do
-			local bare = string.gsub(part, "^@", "")
-			table.insert(out, bare)
-		end
-	end
-	if type(value) == "table" then
-		for _, entry in ipairs(value) do add(entry) end
-	elseif value ~= nil then
-		add(value)
-	end
-	return out
-end
+local identities = ITAM.identities
 
 local function nameOf(me)
 	if me and me.name then
@@ -511,9 +497,10 @@ local function nameOf(me)
 	return nil
 end
 
+-- Whether `value` is in the list; the "@" and the case do not count
 local function contains(list, value)
 	for _, entry in ipairs(list) do
-		if entry == value then return true end
+		if ITAM.sameIdentity(entry, value) then return true end
 	end
 	return false
 end
@@ -706,7 +693,7 @@ end
 
 local function votedBy(votes, name)
 	for _, vote in ipairs(votes) do
-		if nameOf({ name = vote.by }) == name then return vote end
+		if ITAM.sameIdentity(vote.by, name) then return vote end
 	end
 	return nil
 end
@@ -752,7 +739,7 @@ end
 -- Conditions: ITAM.cond.*
 --
 -- `function(ctx) -> ok, reason`. Plain ones are used as they are
--- (`isDecider`), those with arguments are factories (`quorum("approve")`).
+-- (`notYetVoted`), those with arguments are factories (`quorum("approve")`).
 -----------------------------------------------------------------------
 
 function ITAM.cond.isOwner(ctx)
@@ -760,20 +747,43 @@ function ITAM.cond.isOwner(ctx)
 	return false, "only the owner can do this"
 end
 
-function ITAM.cond.isDecider(ctx)
-	if contains(identities(ctx.fm.deciders), nameOf(ctx.me)) then return true end
-	return false, "only a decider can do this"
+-----------------------------------------------------------------------
+-- A role is the name of a frontmatter field with people (`deciders`,
+-- `informed`, `security`, ...); the areas of a decision use the same names.
+-----------------------------------------------------------------------
+
+-- ITAM.cond.isIn(role): the person is in the field `role` of the page
+function ITAM.cond.isIn(role)
+	return function(ctx)
+		if contains(identities(ctx.fm[role]), nameOf(ctx.me)) then return true end
+		return false, "only " .. role .. " can do this"
+	end
 end
 
-function ITAM.cond.isOwnerOrDecider(ctx)
-	local me = nameOf(ctx.me)
-	if contains(identities(ctx.fm.owner), me) or contains(identities(ctx.fm.deciders), me) then return true end
-	return false, "only the owner or a decider can do this"
+-- ITAM.cond.isOwnerOr(role): the owner, or a person in the field `role`
+function ITAM.cond.isOwnerOr(role)
+	return function(ctx)
+		local me = nameOf(ctx.me)
+		if contains(identities(ctx.fm.owner), me) or contains(identities(ctx.fm[role]), me) then return true end
+		return false, "only the owner or " .. role .. " can do this"
+	end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.cond.hasRole(role)
+--
+-- There is somebody in `role`: on the page or, before `resolve` has
+-- written it, in the areas of the decision
+-----------------------------------------------------------------------
+function ITAM.cond.hasRole(role)
+	return function(ctx)
+		if #identities(ctx.fm[role]) > 0 or #ITAM.areaRole(ctx.fm, role) > 0 then return true end
+		return false, "the decision has no " .. role
+	end
 end
 
 function ITAM.cond.hasDeciders(ctx)
-	if #identities(ctx.fm.deciders) > 0 then return true end
-	return false, "the decision has no deciders"
+	return ITAM.cond.hasRole("deciders")(ctx)
 end
 
 function ITAM.cond.notYetVoted(ctx)
@@ -792,27 +802,37 @@ function ITAM.cond.anyVote(kind)
 	end
 end
 
-function ITAM.cond.allVoted(ctx)
-	local votes = validVotes(ctx.fm, ctx.text)
-	local deciders = identities(ctx.fm.deciders)
-	if #deciders == 0 then return false, "the decision has no deciders" end
-	for _, decider in ipairs(deciders) do
-		if not votedBy(votes, decider) then return false, decider .. " has not voted" end
+-----------------------------------------------------------------------
+-- ITAM.cond.allVoted(role)
+--
+-- Everybody in `role` ("deciders" when not given) has voted, whatever
+-- the vote. With nobody in the role it never holds.
+-----------------------------------------------------------------------
+function ITAM.cond.allVoted(role)
+	role = role or "deciders"
+	return function(ctx)
+		local votes = validVotes(ctx.fm, ctx.text)
+		local people = identities(ctx.fm[role])
+		if #people == 0 then return false, "the decision has no " .. role end
+		for _, person in ipairs(people) do
+			if not votedBy(votes, person) then return false, person .. " has not voted" end
+		end
+		return true
 	end
-	return true
 end
 
 -----------------------------------------------------------------------
--- ITAM.cond.quorum(kind)
+-- ITAM.cond.quorum(kind, role)
 --
--- Every decider has voted `kind`, on this version and text. With no
--- deciders it never holds.
+-- Everybody in `role` ("deciders" when not given) has voted `kind`, on
+-- this version and text. With nobody in the role it never holds.
 -----------------------------------------------------------------------
-function ITAM.cond.quorum(kind)
+function ITAM.cond.quorum(kind, role)
+	role = role or "deciders"
 	return function(ctx)
 		local votes = validVotes(ctx.fm, ctx.text)
-		local deciders = identities(ctx.fm.deciders)
-		if #deciders == 0 then return false, "the decision has no deciders" end
+		local deciders = identities(ctx.fm[role])
+		if #deciders == 0 then return false, "the decision has no " .. role end
 		for _, decider in ipairs(deciders) do
 			local vote = votedBy(votes, decider)
 			if not vote or vote.vote ~= kind then return false, decider .. " has not voted " .. kind end
@@ -822,17 +842,18 @@ function ITAM.cond.quorum(kind)
 end
 
 -----------------------------------------------------------------------
--- ITAM.cond.majority(kind)
+-- ITAM.cond.majority(kind, role)
 --
--- More than half of the deciders have voted `kind`
+-- More than half of `role` ("deciders" when not given) have voted `kind`
 -----------------------------------------------------------------------
-function ITAM.cond.majority(kind)
+function ITAM.cond.majority(kind, role)
+	role = role or "deciders"
 	return function(ctx)
-		local deciders = identities(ctx.fm.deciders)
-		if #deciders == 0 then return false, "the decision has no deciders" end
+		local deciders = identities(ctx.fm[role])
+		if #deciders == 0 then return false, "the decision has no " .. role end
 		local count = 0
 		for _, vote in ipairs(validVotes(ctx.fm, ctx.text)) do
-			if vote.vote == kind and contains(deciders, nameOf({ name = vote.by })) then count = count + 1 end
+			if vote.vote == kind and contains(deciders, vote.by) then count = count + 1 end
 		end
 		if count * 2 > #deciders then return true end
 		return false, count .. " of " .. #deciders .. " voted " .. kind
@@ -883,16 +904,45 @@ function ITAM.actions.assignId(ctx)
 end
 
 -----------------------------------------------------------------------
--- ITAM.actions.requestVotes
+-- ITAM.actions.requestVotes(role)
 --
--- Copies `deciders` into `recipients`, so that the deciders find the
--- draft in their Mention Inbox
+-- Copies `role` ("deciders" when not given) into `recipients`, so that
+-- the people find the draft in their Mention Inbox
 -----------------------------------------------------------------------
-function ITAM.actions.requestVotes(ctx)
-	local list = identities(ctx.fm.deciders)
-	local names = {}
-	for _, name in ipairs(list) do table.insert(names, "@" .. name) end
-	ctx.setFrontmatter(ctx.page, { recipients = names })
+function ITAM.actions.requestVotes(role)
+	role = role or "deciders"
+	return function(ctx)
+		local names = {}
+		for _, name in ipairs(identities(ctx.fm[role])) do table.insert(names, "@" .. name) end
+		ctx.setFrontmatter(ctx.page, { recipients = names })
+	end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.actions.resolve(role)
+--
+-- Writes the list of `role` into the page: the page's own people and
+-- those of every area of the decision (`dr.areas` entries that are
+-- tables), without duplicates, as one quoted string "@a @b". A role
+-- nobody is in is left alone. The page then shows who is meant, and a
+-- later change of the configuration does not change it.
+-----------------------------------------------------------------------
+function ITAM.actions.resolve(role)
+	return function(ctx)
+		local names = {}
+		local function add(list)
+			for _, name in ipairs(list) do
+				if not contains(names, name) then table.insert(names, name) end
+			end
+		end
+		add(identities(ctx.fm[role]))
+		add(ITAM.areaRole(ctx.fm, role))
+		if #names == 0 then return end
+		local text = {}
+		for _, name in ipairs(names) do table.insert(text, "@" .. name) end
+		local joined = table.concat(text, " ")
+		if ctx.fm[role] ~= joined then ctx.setFrontmatter(ctx.page, { [role] = joined }) end
+	end
 end
 
 -----------------------------------------------------------------------
@@ -907,7 +957,7 @@ function ITAM.actions.vote(kind)
 		local me = nameOf(ctx.me)
 		local votes = {}
 		for _, vote in ipairs(validVotes(ctx.fm, ctx.text)) do
-			if nameOf({ name = vote.by }) ~= me then table.insert(votes, vote) end
+			if not ITAM.sameIdentity(vote.by, me) then table.insert(votes, vote) end
 		end
 		table.insert(votes, {
 			by = "@" .. tostring(me), vote = kind, date = os.date("%Y-%m-%d"),
@@ -1047,18 +1097,22 @@ function ITAM.actions.newVersion(ctx)
 end
 
 -----------------------------------------------------------------------
--- ITAM.actions.inform
+-- ITAM.actions.inform(role)
 --
--- Replaces `recipients` by the people to inform: `informed` of the
--- page, else dr.informed of the configuration; none removes it
+-- Replaces `recipients` by the people to inform: `role` ("informed"
+-- when not given) of the page, else the same key of `dr` in the
+-- configuration; none removes `recipients`
 -----------------------------------------------------------------------
-function ITAM.actions.inform(ctx)
-	local list = identities(ctx.fm.informed)
-	if #list == 0 then list = identities(ctx.config.dr.informed) end
-	local names = {}
-	for _, name in ipairs(list) do table.insert(names, "@" .. name) end
-	if #names == 0 then names = nil end
-	ctx.setFrontmatter(ctx.page, { recipients = names }, { "recipients" })
+function ITAM.actions.inform(role)
+	role = role or "informed"
+	return function(ctx)
+		local list = identities(ctx.fm[role])
+		if #list == 0 then list = identities(ctx.config.dr[role]) end
+		local names = {}
+		for _, name in ipairs(list) do table.insert(names, "@" .. name) end
+		if #names == 0 then names = nil end
+		ctx.setFrontmatter(ctx.page, { recipients = names }, { "recipients" })
+	end
 end
 
 -----------------------------------------------------------------------
@@ -1368,13 +1422,14 @@ ITAM.workflows.default = {
 	},
 	transitions = {
 		{ name = "submit", from = "draft", to = "proposed",
-			when = { cond.isOwnerOrDecider, cond.hasDeciders }, actions = { act.assignId, act.requestVotes } },
+			when = { cond.isOwnerOr("deciders"), cond.hasRole("deciders") },
+			actions = { act.assignId, act.resolve("deciders"), act.requestVotes("deciders") } },
 		{ name = "approve", from = "proposed", to = "proposed",
-			when = { cond.isDecider, cond.notYetVoted }, actions = { act.vote("approve") } },
+			when = { cond.isIn("deciders"), cond.notYetVoted }, actions = { act.vote("approve") } },
 		{ name = "requestChanges", from = "proposed", to = "proposed",
-			when = { cond.isDecider, cond.notYetVoted }, actions = { act.vote("changes") } },
+			when = { cond.isIn("deciders"), cond.notYetVoted }, actions = { act.vote("changes") } },
 		{ name = "reject", from = "proposed", to = "proposed",
-			when = { cond.isDecider, cond.notYetVoted }, actions = { act.vote("reject") } },
+			when = { cond.isIn("deciders"), cond.notYetVoted }, actions = { act.vote("reject") } },
 		{ name = "rejectedFirst", from = "proposed", to = nil, auto = true,
 			when = { cond.anyVote("reject"), cond.noPageInForce }, actions = { act.deleteDraft { rounds = false } } },
 		{ name = "rejected", from = "proposed", to = "rejected", auto = true,
@@ -1383,11 +1438,12 @@ ITAM.workflows.default = {
 			when = { cond.anyVote("changes") }, actions = { act.archiveSelf("Decision/Archive/", "rejected"), act.newVersion } },
 		{ name = "accept", from = "proposed", to = "accepted", auto = true,
 			when = { cond.quorum("approve") },
-			actions = { act.archiveCurrent("Decision/Archive/", "superseded"), act.moveTo("Decision/Approved/"), act.inform } },
+			actions = { act.archiveCurrent("Decision/Archive/", "superseded"), act.moveTo("Decision/Approved/"),
+				act.resolve("informed"), act.inform("informed") } },
 		{ name = "modify", from = "accepted", to = "draft",
-			when = { cond.isOwnerOrDecider, cond.noOpenDraft }, actions = { act.copyToDraft("Decision/Drafts/"), act.newVersion } },
+			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft }, actions = { act.copyToDraft("Decision/Drafts/"), act.newVersion } },
 		{ name = "retire", from = "accepted", to = "deprecated",
-			when = { cond.isOwnerOrDecider, cond.noOpenDraft }, actions = { act.moveTo("Decision/Archive/"), act.relink } },
+			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft }, actions = { act.moveTo("Decision/Archive/"), act.relink } },
 	},
 }
 

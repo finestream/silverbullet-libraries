@@ -71,7 +71,7 @@ LUA
 case_() {
 	local name=$1 body=$2 result
 	# every case starts from the default workflow and no unfinished run, whatever an earlier case left behind
-	result=$(lua "$PRELUDE"$'\nITAM.useWorkflow(ITAM.workflows.default)\nif ITAM.unfinishedJournal() then ITAM.rewind() end\nITAM.running = false\n'"$body"$'\nreturn table.concat(F, "; ")')
+	result=$(lua "$PRELUDE"$'\nITAM.useWorkflow(ITAM.workflows.default)\nif ITAM.realConfig then ITAM.config = ITAM.realConfig end\nif ITAM.unfinishedJournal() then ITAM.rewind() end\nITAM.running = false\n'"$body"$'\nreturn table.concat(F, "; ")')
 	if [ -z "$result" ]; then
 		passed=$((passed + 1))
 		echo "ok   $name"
@@ -300,8 +300,8 @@ wf.transitions = {}
 for _, t in ipairs(ITAM.workflows.default.transitions) do
 	local copy = {}
 	for key, value in pairs(t) do copy[key] = value end
-	if t.name == "rejectedFirst" then copy.when = { cond.allVoted, cond.anyVote("reject"), cond.noPageInForce } end
-	if t.name == "rejected" then copy.when = { cond.allVoted, cond.anyVote("reject") } end
+	if t.name == "rejectedFirst" then copy.when = { cond.allVoted("deciders"), cond.anyVote("reject"), cond.noPageInForce } end
+	if t.name == "rejected" then copy.when = { cond.allVoted("deciders"), cond.anyVote("reject") } end
 	table.insert(wf.transitions, copy)
 end
 eq(#ITAM.useWorkflow(wf).errors, 0, "variant is valid")
@@ -330,10 +330,10 @@ local base = "---\ntags: dr\nstatus: a\ndeciders: \"@x, @y\"\ninformed: [\"@z\"]
 local ok, why = single(ITAM.actions.assignId, base, "Decision/Drafts/ActT")
 check(ok, "assignId: " .. tostring(why))
 check(type(fmOf("Decision/Drafts/ActT").id) == "number", "assignId")
-ok, why = single(ITAM.actions.requestVotes, base, "Decision/Drafts/ActT")
+ok, why = single(ITAM.actions.requestVotes("deciders"), base, "Decision/Drafts/ActT")
 check(ok, "requestVotes: " .. tostring(why))
 eq(fmOf("Decision/Drafts/ActT").recipients[2], "@y", "requestVotes")
-ok, why = single(ITAM.actions.inform, base .. "", "Decision/Drafts/ActT")
+ok, why = single(ITAM.actions.inform("informed"), base .. "", "Decision/Drafts/ActT")
 check(ok, "inform: " .. tostring(why))
 eq(fmOf("Decision/Drafts/ActT").recipients[1], "@z", "inform")
 ok, why = single(ITAM.actions.moveTo("Decision/Approved/"), base, "Decision/Drafts/ActT")
@@ -369,14 +369,14 @@ wipe("Decision/Archive/ActT v1")
 case_ "conditions on their own" '
 local c = ITAM.cond
 local function ctx(fm, me) return { fm = fm, text = "", me = { name = me }, original = "X/Y", page = "X/Y" } end
-check(c.isDecider(ctx({ deciders = "@a, @b" }, "b")), "isDecider")
-check(not c.isDecider(ctx({ deciders = "@a, @b" }, "c")), "not a decider")
+check(c.isIn("deciders")(ctx({ deciders = "@a, @b" }, "b")), "isIn")
+check(not c.isIn("deciders")(ctx({ deciders = "@a, @b" }, "c")), "not in the role")
 check(c.isOwner(ctx({ owner = "@a" }, "a")), "isOwner")
-check(c.isOwnerOrDecider(ctx({ owner = "@a", deciders = "@b" }, "b")), "isOwnerOrDecider")
+check(c.isOwnerOr("deciders")(ctx({ owner = "@a", deciders = "@b" }, "b")), "isOwnerOr")
 check(not c.hasDeciders(ctx({ deciders = "" }, "a")), "hasDeciders on empty")
 check(c.hasDeciders(ctx({ deciders = "@a" }, "a")), "hasDeciders")
 check(not c.quorum("approve")(ctx({ deciders = "" }, "a")), "quorum with no deciders never holds")
-check(not c.allVoted(ctx({ deciders = "" }, "a")), "allVoted with no deciders never holds")
+check(not c.allVoted("deciders")(ctx({ deciders = "" }, "a")), "allVoted with no deciders never holds")
 check(not c.majority("approve")(ctx({ deciders = "" }, "a")), "majority with no deciders never holds")
 check(not c.anyVote("reject")(ctx({ deciders = "@a" }, "a")), "anyVote without votes")
 check(c.notYetVoted(ctx({ deciders = "@a" }, "a")), "notYetVoted")
@@ -477,6 +477,123 @@ eq(get("Decision/Drafts/Jour"), original, "the page is back")
 eq(get("Decision/Drafts/JourMade"), nil, "the made page is gone")
 eq(ITAM.unfinishedJournal(), nil, "journal cleared")
 clean("Jour")
+'
+
+case_ "roles: @name strings, the @ and the case do not count" '
+local list = ITAM.identities("@Anna @ben,@Carla")
+eq(#list, 3, "three names")
+eq(list[1], "Anna", "without the @, case kept")
+eq(#ITAM.identities(nil), 0, "nil is nobody")
+eq(#ITAM.identities({ "@a b", "@c" }), 3, "a list of strings")
+check(ITAM.sameIdentity("@Anna", "anna"), "same person")
+check(not ITAM.sameIdentity("@anna", "ben"), "other person")
+local c = ITAM.cond
+local function ctx(fm, me) return { fm = fm, text = "", me = { name = me }, original = "X/Y", page = "X/Y" } end
+check(c.isIn("deciders")(ctx({ deciders = "@Anna @ben" }, "anna")), "isIn ignores the case")
+check(c.isIn("security")(ctx({ security = "@carla" }, "@CARLA")), "any field is a role, also with the @ in the name")
+check(not c.isIn("security")(ctx({ deciders = "@carla" }, "carla")), "another role does not count")
+check(c.hasRole("security")(ctx({ security = "@carla" }, "x")), "hasRole")
+check(not c.hasRole("security")(ctx({}, "x")), "hasRole on empty")
+local yamlText = ITAM.setFrontmatter("---\ntags: dr\n---\nx\n", { deciders = "@anna @ben" })
+check(string.find(yamlText, "deciders: .@anna @ben.") ~= nil, "written quoted: " .. yamlText)
+'
+
+case_ "areas: names and tables, merged across areas and the page; resolve at submit" '
+ITAM.realConfig = ITAM.realConfig or ITAM.config
+local real = ITAM.realConfig
+local AREAS = {
+	"knowledge",
+	{ name = "infrastructure", deciders = "@anna @ben", informed = "@ops" },
+	{ name = "security", deciders = "@Carla @anna", informed = "@ops @audit", security = "@dave" },
+}
+ITAM.config = function() local c = real() c.dr.areas = AREAS return c end
+eq(table.concat(ITAM.areaNames(), ","), "knowledge,infrastructure,security", "names of both forms")
+eq(ITAM.hint("areas"), "knowledge, infrastructure, security", "hint")
+local fm = { area = { "infrastructure", "security" }, deciders = "@zed @BEN" }
+eq(table.concat(ITAM.areaRole(fm, "deciders"), " "), "anna ben Carla", "areas without duplicates")
+eq(table.concat(ITAM.areaRole(fm, "informed"), " "), "ops audit", "informed")
+eq(#ITAM.areaRole({ area = "knowledge" }, "deciders"), 0, "an area given as a name has no lists")
+eq(#ITAM.areaRole({}, "deciders"), 0, "no area")
+clean("Epsilon")
+put("Decision/Drafts/Epsilon", draftText("@zed @BEN", "area: [infrastructure, security]\n"))
+local ok, why = run("Decision/Drafts/Epsilon", "submit")
+check(ok, "submit: " .. tostring(why))
+local out = fmOf("Decision/Drafts/Epsilon")
+eq(out.status, "proposed", "submitted")
+eq(out.deciders, "@zed @BEN @anna @Carla", "the list of the page and of the areas is written")
+eq(out.recipients[1], "@zed", "the recipients are the resolved deciders")
+check(string.find(get("Decision/Drafts/Epsilon"), "# a comment that has to survive", 1, true) ~= nil, "comments survive")
+-- a later change of the configuration does not change a running approval
+AREAS[2].deciders = "@nobody"
+eq(fmOf("Decision/Drafts/Epsilon").deciders, "@zed @BEN @anna @Carla", "stays")
+clean("Epsilon")
+ITAM.config = real
+'
+
+case_ "areas: a custom role is required in the quorum; informed is resolved on accept" '
+ITAM.realConfig = ITAM.realConfig or ITAM.config
+local real = ITAM.realConfig
+ITAM.config = function()
+	local c = real()
+	c.dr.areas = { { name = "security", security = "@dave", informed = "@ops @audit" } }
+	return c
+end
+local cond, act = ITAM.cond, ITAM.actions
+local wf = {}
+for key, value in pairs(ITAM.workflows.default) do wf[key] = value end
+wf.transitions = {}
+for _, t in ipairs(ITAM.workflows.default.transitions) do
+	local copy = {}
+	for key, value in pairs(t) do copy[key] = value end
+	if t.name == "submit" then
+		copy.actions = { act.assignId, act.resolve("deciders"), act.resolve("security"), act.requestVotes("deciders") }
+	end
+	if t.name == "accept" then copy.when = { cond.quorum("approve"), cond.quorum("approve", "security") } end
+	table.insert(wf.transitions, copy)
+	if t.name == "reject" then
+		table.insert(wf.transitions, { name = "approveSecurity", from = "proposed", to = "proposed",
+			when = { cond.isIn("security"), cond.notYetVoted }, actions = { act.vote("approve") } })
+	end
+end
+eq(#ITAM.useWorkflow(wf).errors, 0, "variant is valid")
+clean("Zeta")
+put("Decision/Drafts/Zeta", draftText(nil, "area: security\n"))
+local ok, why = run("Decision/Drafts/Zeta", "submit")
+check(ok, "submit: " .. tostring(why))
+eq(fmOf("Decision/Drafts/Zeta").security, "@dave", "the custom role is written")
+ok, why = run("Decision/Drafts/Zeta", "approve")
+check(ok, "approve: " .. tostring(why))
+eq(fmOf("Decision/Drafts/Zeta").status, "proposed", "the deciders alone are not enough")
+ok, why = run("Decision/Drafts/Zeta", "approve", { name = "dave" })
+check(not ok, "dave is no decider")
+ok, why = run("Decision/Drafts/Zeta", "approveSecurity", { name = "Dave" })
+check(ok, "approveSecurity: " .. tostring(why))
+local done = fmOf("Decision/Approved/Zeta")
+check(done ~= nil, "accepted and moved")
+if done then
+	eq(done.status, "accepted", "accepted")
+	eq(done.informed, "@ops @audit", "informed is resolved from the area")
+	eq(done.recipients[2], "@audit", "and informed")
+end
+clean("Zeta")
+ITAM.config = real
+ITAM.useWorkflow(ITAM.workflows.default)
+'
+
+case_ "areas: a configuration without area tables behaves as before" '
+ITAM.realConfig = ITAM.realConfig or ITAM.config
+local real = ITAM.realConfig
+ITAM.config = function() local c = real() c.dr.areas = { "infrastructure", "knowledge" } return c end
+eq(table.concat(ITAM.areaNames(), ","), "infrastructure,knowledge", "names")
+eq(ITAM.hint("areas"), "infrastructure, knowledge", "hint")
+eq(#ITAM.areaRole({ area = { "infrastructure" } }, "deciders"), 0, "no role lists")
+clean("Eta")
+put("Decision/Drafts/Eta", draftText("@" .. ME, "area: infrastructure\n"))
+local ok, why = run("Decision/Drafts/Eta", "submit")
+check(ok, "submit: " .. tostring(why))
+eq(fmOf("Decision/Drafts/Eta").deciders, "@" .. ME, "deciders as they were")
+clean("Eta")
+ITAM.config = real
 '
 
 case_ "no workflow: the lifecycle is the configured statuses, nothing runs" '
