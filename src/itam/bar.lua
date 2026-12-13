@@ -149,8 +149,7 @@ end
 -- Returns: { label, help, options }
 -----------------------------------------------------------------------
 function ITAM.bar.confirmOptions(question, page, transitionName, destructive)
-	local short = string.match(page or "", "[^/]+$") or tostring(page)
-	local label = transitionName .. " \"" .. short .. "\"?"
+	local label = ITAM.genericQuestion(transitionName, page)
 	local option = { name = transitionName, description = "Run " .. transitionName, orderId = 1 }
 	if destructive then
 		label = "⚠ " .. label
@@ -233,21 +232,25 @@ function ITAM.bar.invoke(name, transitionName)
 	for _, candidate in ipairs(ITAM.available(name)) do
 		if candidate.name == transitionName then entry = candidate end
 	end
-	if entry and entry.hidden then
+	if not entry then
+		local text = ITAM.io.read(name)
+		local reason = "the page " .. tostring(name) .. " does not exist"
+		if text then
+			reason = transitionName .. " is not available in state " .. tostring(ITAM.io.frontmatter(text).status)
+		end
+		notify("ITAM: " .. transitionName .. " refused: " .. reason, "error")
+		return false, reason
+	end
+	if entry.hidden then
 		notify("ITAM: " .. transitionName .. " refused: " .. tostring(entry.reason), "error")
 		return false, entry.reason
 	end
-	if entry and not entry.ok then
+	if not entry.ok then
 		ITAM.bar.blocked(entry)
 		return false, entry.reason
 	end
-	local question, refusal, destructive = ITAM.confirmation(name, transitionName)
-	if refusal then
-		notify("ITAM: " .. transitionName .. " refused: " .. tostring(refusal), "error")
-		return false, refusal
-	end
-	if question then
-		local asked, yes = pcall(ITAM.bar.confirm, question, transitionName, name, destructive)
+	if entry.question then
+		local asked, yes = pcall(ITAM.bar.confirm, entry.question, transitionName, name, entry.destructive)
 		if not asked or yes ~= true then return false, "cancelled" end
 	end
 	local was = busy
@@ -361,30 +364,34 @@ end
 --
 -- What the question offers for the page: each manual transition
 -- available to this person whose target state is not sealed (kind
--- "transition"), "Open the draft" when such a transition is blocked and
--- a draft of the decision exists (kind "draft"), and always "Discard"
--- (kind "discard"). A page in a state without such a transition (in
--- approval, or archived) gets Discard only.
+-- "transition"); when there is none, what the failing conditions of the
+-- others offer instead (kind "offer", with the `page` to open, each page
+-- once; the default workflow offers "Open the draft"); and always
+-- "Discard" (kind "discard"). A page in a state without such a
+-- transition (in approval, or archived) gets Discard only.
 --
--- Returns: a list of { kind, name, description, transition, draft }
+-- Returns: a list of { kind, name, description, transition, page }
 -----------------------------------------------------------------------
 function ITAM.bar.choices(name)
-	local list, blocked = {}, false
+	local list, offers = {}, {}
 	for _, entry in ipairs(ITAM.available(name)) do
 		if entry.to ~= nil and not ITAM.io.state(entry.to).sealed then
 			if entry.ok then
 				table.insert(list, { kind = "transition", name = entry.name, transition = entry.name,
 					description = "Move the change to a new draft (" .. entry.name .. "); this page keeps its sealed text" })
-			else
-				blocked = true
+			elseif entry.offer then
+				table.insert(offers, entry.offer)
 			end
 		end
 	end
-	if #list == 0 and blocked then
-		local draft = ITAM.openDraft(name)
-		if draft then
-			table.insert(list, { kind = "draft", name = "Open the draft", draft = draft,
-				description = "Make the change in " .. draft })
+	if #list == 0 then
+		local seen = {}
+		for _, offer in ipairs(offers) do
+			if not seen[offer.page] then
+				seen[offer.page] = true
+				table.insert(list, { kind = "offer", name = offer.name, page = offer.page,
+					description = "Make the change in " .. offer.page })
+			end
 		end
 	end
 	table.insert(list, { kind = "discard", name = "Discard", description = "Put the sealed text back" })
@@ -431,7 +438,7 @@ end
 -- targeted edit). For a transition, the run then starts from the sealed
 -- text and the change is applied to the draft it made, which the editor
 -- opens; when the run is refused the change is put back and nothing is
--- lost. Discard stops there; Open the draft opens the draft, the change
+-- lost. Discard stops there; an offer opens its page (Open the draft), the change
 -- is not kept.
 --
 -- Returns: true, or false and the reason
@@ -454,9 +461,9 @@ function ITAM.bar.choose(name, choice)
 			ok, why = false, reason
 			notify("ITAM: " .. choice.transition .. " refused: " .. tostring(reason), "error")
 		end
-	elseif choice and choice.kind == "draft" then
+	elseif choice and choice.kind == "offer" then
 		notify("ITAM: the change is not kept; make it in the draft", "info")
-		ITAM.bar.go(choice.draft)
+		ITAM.bar.go(choice.page)
 	end
 	busy = was
 	if ok then ITAM.bar.load(ITAM.io.open()) end
