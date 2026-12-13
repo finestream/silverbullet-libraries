@@ -534,6 +534,24 @@ withMermaid(function(m)
 end)
 '
 
+case_ "schemas: the people of a decision are a string, a list or none" '
+local dr = config.get("tags", {})["dr"]
+check(dr ~= nil and dr.schema ~= nil, "the dr tag has a schema")
+if dr and dr.schema then
+	local function problem(extra)
+		local o = { status = ITAM.drStatuses[1], id = 7, version = 2, owner = "@me" }
+		for k, v in pairs(extra) do o[k] = v end
+		return jsonschema.validateObject(dr.schema, o)
+	end
+	eq(problem({ deciders = "@admin @bob", informed = "@bob" }), nil, "people as resolve writes them")
+	eq(problem({ deciders = { "@admin", "@bob" }, informed = { "@bob" } }), nil, "people as lists")
+	eq(problem({ deciders = "@admin" }), nil, "a decision without informed")
+	eq(problem({ deciders = "@admin", approvals = { { by = "@bob", vote = "approve", version = 2 } } }), nil, "votes")
+	check(problem({ informed = 5 }) ~= nil, "a number is no people")
+	check(problem({ deciders = { 1 } }) ~= nil, "a list of numbers is no people")
+end
+'
+
 echo
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]

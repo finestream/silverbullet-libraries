@@ -725,6 +725,9 @@ local links = schema.nullableArray("string")    -- a list of "[[page]]"
 local linkOrLinks = { anyOf = {                 -- one "[[page]]", or a list of them
 	{ type = "string" }, { type = "array", items = { type = "string" } }, { type = "null" },
 } }
+local people = { anyOf = {                    -- people: one string of "@name"s, a list of them, or none (ITAM.identities)
+	{ type = "string" }, { type = "array", items = { type = "string" } }, { type = "null" },
+} }
 local flag  = schema.nullable("boolean")
 local number = schema.nullable("number")
 
