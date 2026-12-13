@@ -767,6 +767,204 @@ ITAM.bar.quiet = false
 clean("Qc")
 '
 
+case_ "detection page: one page per category, Seal all, Remove, Rewind" '
+local function accepted(extra)
+	return "---\ntags: dr\nstatus: accepted\nversion: 1\nowner: \"@" .. ME .. "\"\ndeciders: \"@" .. ME .. "\"\n" .. (extra or "") .. "---\n# Title\n\nBody\n"
+end
+local function listed(list, page)
+	for _, entry in ipairs(list) do
+		if type(entry) == "table" then
+			if entry.page == page then return true end
+		elseif entry == page then
+			return true
+		end
+	end
+	return false
+end
+local changed, unsealed, voted, odd, orphan = "Decision/Approved/DetChanged", "Decision/Approved/DetUnsealed",
+	"Decision/Drafts/DetVotes", "Decision/Drafts/DetStatus", "Decision/Approved/DetOrphan"
+for _, short in ipairs({ "DetChanged", "DetUnsealed", "DetVotes", "DetStatus", "DetOrphan" }) do clean(short) end
+local pages = { changed, unsealed, voted, odd, orphan }
+-- changed since sealed: one character
+put(changed, accepted())
+ITAM.seal(changed)
+put(changed, string.gsub(accepted(), "Body", "Bodx"))
+-- in a sealed state, never sealed
+put(unsealed, accepted())
+-- a vote that is not for this text
+local extra = "approvals:\n  - by: \"@bob\"\n    vote: approve\n    date: \"2026-01-01\"\n    version: 1\n    sha256: deadbeef\n"
+local proposedText = string.gsub(draftText("@" .. ME .. " @bob", extra), "status: draft", "status: proposed")
+put(voted, proposedText)
+ITAM.seal(voted)
+-- a status that is no state
+local oddText = string.gsub(draftText(), "status: draft", "status: bogus")
+put(odd, oddText)
+-- a seal whose page is gone
+put(orphan, accepted())
+ITAM.seal(orphan)
+space.deletePage(orphan)
+
+local report = ITAM.drReport({ pages = pages })
+check(listed(report.changed, changed), "changed since sealed")
+check(not listed(report.changed, unsealed) and not listed(report.changed, voted), "only the changed page is changed")
+check(listed(report.unsealed, unsealed), "not sealed")
+check(not listed(report.unsealed, voted) and not listed(report.unsealed, changed), "sealed pages are not listed as unsealed")
+check(listed(report.votes, voted), "a vote that does not count")
+eq(report.votes[1] and report.votes[1].by, "@bob", "who voted")
+check(listed(report.status, odd), "a status that is no state")
+eq(report.status[1] and report.status[1].status, "bogus", "the status")
+check(listed(report.orphans, orphan), "the seal of a page that is gone")
+eq(report.journal, nil, "no journal")
+-- the view shows every section, and the buttons that apply
+local html = ITAM.views.drChanged().html.outerHTML
+for _, title in ipairs({ "Changed since sealed", "not sealed", "Votes that no longer count", "Status that is not a state",
+	"Seals of pages that no longer exist", "Unfinished run", "Configuration check" }) do
+	check(string.find(html, title, 1, true), "section " .. title)
+end
+check(string.find(html, "Remove", 1, true), "Remove is offered")
+-- Seal all: only what was listed
+local count, failures = ITAM.drSealAll({ unsealed })
+eq(count, 1, "sealed one page")
+eq(#failures, 0, "no failures")
+eq(ITAM.sealState(unsealed), "sealed", "now sealed")
+report = ITAM.drReport({ pages = pages })
+check(not listed(report.unsealed, unsealed), "gone from the list")
+check(listed(report.changed, changed), "the changed page is not sealed by Seal all")
+count, failures = ITAM.drSealAll({ "Decision/Approved/NoSuchPage" })
+eq(count, 0, "a missing page is not sealed")
+eq(#failures, 1, "and is reported")
+-- Remove: a page that exists keeps its seal, a page that is gone loses it
+local ok, why = ITAM.drRemoveSeal(changed)
+check(not ok, "a seal of an existing page stays")
+check(ITAM.sealOf(changed) ~= nil, "still sealed")
+ok, why = ITAM.drRemoveSeal(orphan)
+check(ok, "remove: " .. tostring(why))
+eq(ITAM.sealOf(orphan), nil, "the seal is gone")
+check(not listed(ITAM.drReport({ pages = pages }).orphans, orphan), "no longer listed")
+-- Rewind: an unfinished run is listed and replayed
+local original = draftText()
+put("Decision/Drafts/DetJournal", original .. "half done\n")
+local seals = ITAM.config().dr.seals
+local data = ITAM.io.readSeals()
+data.journal = { run = "x", entries = { { kind = "page", name = "Decision/Drafts/DetJournal", existed = true, old = original } } }
+ITAM.io.writeSeals(data)
+report = ITAM.drReport({ pages = pages })
+check(report.journal ~= nil, "the unfinished run is listed")
+eq(report.journal and report.journal.entries, 1, "its entries")
+check(string.find(ITAM.views.drChanged().html.outerHTML, "Rewind", 1, true), "Rewind is offered")
+eq(ITAM.rewind(), 1, "replayed")
+eq(get("Decision/Drafts/DetJournal"), original, "the page is back")
+eq(ITAM.drReport({ pages = pages }).journal, nil, "journal cleared")
+-- the check of the configuration
+ITAM.useWorkflow({ states = { a = {}, b = {}, c = {} }, transitions = {
+	{ name = "one", from = "a", to = "b" }, { name = "lost", from = "c", to = "a" } } })
+report = ITAM.drReport({ pages = {} })
+check(string.find(table.concat(report.info, "|"), "State c cannot be reached", 1, true), "information of the check")
+ITAM.useWorkflow({ states = { a = {} }, transitions = { { name = "t", from = "a", to = "nope" } } })
+report = ITAM.drReport({ pages = {} })
+check(#report.errors > 0, "a refusal of the check")
+eq(#report.changed + #report.unsealed, 0, "nothing is read without a workflow")
+ITAM.useWorkflow(ITAM.workflows.default)
+wipe("Decision/Drafts/DetJournal")
+for _, short in ipairs({ "DetChanged", "DetUnsealed", "DetVotes", "DetStatus", "DetOrphan" }) do clean(short) end
+'
+
+case_ "diagram: the default workflow, a variant with a custom role, a problem" '
+local text, check1 = ITAM.drLifecycleText(ITAM.workflows.default)
+check(text ~= nil, "a diagram")
+local function has(part, message) check(string.find(text, part, 1, true), (message or part) .. " in: " .. tostring(text)) end
+has("stateDiagram-v2")
+has("[*] --> draft")
+has("draft --> proposed : submit [isOwnerOr(deciders), hasRole(deciders)]")
+has("proposed --> proposed : approve [isIn(deciders), notYetVoted]")
+has("proposed --> [*] : (auto 1) rejectedFirst [anyVote(reject), noPageInForce]")
+has("proposed --> rejected : (auto 2) rejected [anyVote(reject)]")
+has("proposed --> draft : (auto 3) toDraft [anyVote(changes)]")
+has("proposed --> accepted : (auto 4) accept [quorum(approve, deciders)]")
+has("accepted --> draft : modify [isOwnerOr(deciders), noOpenDraft]")
+has("accepted --> deprecated : retire [isOwnerOr(deciders), noOpenDraft]")
+has("note right of superseded : reached by archiveCurrent(Decision/Archive/, superseded) in accept")
+has("note right of rejected : reached by archiveSelf(Decision/Archive/, rejected) in toDraft")
+check(not string.find(text, "classDef", 1, true), "no problem in the default workflow")
+eq(#check1.info, 1, "one piece of information (the order of the automatic transitions): " .. table.concat(check1.info, "|"))
+local view = ITAM.views.drLifecycle()
+check(view ~= nil, "the view")
+
+local cond, act = ITAM.cond, ITAM.actions
+local variant = { states = { draft = {}, proposed = { sealed = true }, accepted = { sealed = true, inForce = true }, lost = {} },
+	transitions = {
+		{ name = "submit", from = "draft", to = "proposed", when = { cond.isOwnerOr("security") }, actions = { act.resolve("security") } },
+		{ name = "sign", from = "proposed", to = "proposed", when = { cond.isIn("security"), cond.notYetVoted }, actions = { act.vote("approve") } },
+		{ name = "accept", from = "proposed", to = "accepted", auto = true, when = { cond.quorum("approve", "security") },
+			actions = { act.moveTo("Decision/Approved/"), act.inform("audit") } },
+	} }
+local other = ITAM.drLifecycleText(variant)
+check(other ~= nil, "a diagram of the variant")
+check(string.find(other, "draft --> proposed : submit [isOwnerOr(security)]", 1, true), "role in a condition: " .. tostring(other))
+check(string.find(other, "proposed --> accepted : (auto 1) accept [quorum(approve, security)]", 1, true), "role in the quorum")
+check(string.find(other, "classDef problem", 1, true) and string.find(other, "class lost problem", 1, true), "the unreachable state is marked")
+local none, refused = ITAM.drLifecycleText({ states = { a = {} }, transitions = { { name = "t", from = "a", to = "nope" } } })
+eq(none, nil, "a refused workflow has no diagram")
+check(#refused.errors > 0, "and says why")
+'
+
+case_ "mine: votes to cast for a decider, versions to acknowledge for an informed person" '
+local function accepted(version, informed)
+	return "---\ntags: dr\nstatus: accepted\nversion: " .. version .. "\nowner: \"@" .. ME .. "\"\ndeciders: \"@" .. ME
+		.. "\"\ninformed: \"" .. informed .. "\"\n---\n# Title\n\nBody\n"
+end
+for _, short in ipairs({ "MineA", "MineB", "MineC" }) do clean(short) end
+local a, b, c = "Decision/Drafts/MineA", "Decision/Approved/MineB", "Decision/Drafts/MineC"
+-- votes: a decider of a decision in approval
+put(a, draftText("@" .. ME .. " @bob"))
+local ok, why = run(a, "submit")
+check(ok, "submit: " .. tostring(why))
+local mine = ITAM.drMineData({ pages = { a } })
+eq(#mine.votes, 1, "a vote to cast")
+eq(mine.votes[1] and mine.votes[1].role, "deciders", "in the role of the quorum")
+eq(mine.votes[1] and mine.votes[1].page, a, "on the page")
+eq(#ITAM.drMineData({ pages = { a }, me = { name = "bob" } }).votes, 1, "bob has one too")
+eq(#ITAM.drMineData({ pages = { a }, me = { name = "nobody" } }).votes, 0, "somebody who is no decider has none")
+ok, why = run(a, "approve")
+check(ok, "approve: " .. tostring(why))
+eq(#ITAM.drMineData({ pages = { a } }).votes, 0, "voted: nothing more to cast")
+eq(#ITAM.drMineData({ pages = { a }, me = { name = "bob" } }).votes, 1, "bob still has to")
+-- acknowledge: the role of the inform action
+put(b, accepted(2, "@carol @dave"))
+local carol = { name = "carol" }
+mine = ITAM.drMineData({ pages = { b }, me = carol })
+eq(#mine.acks, 1, "a version to acknowledge")
+eq(mine.acks[1] and mine.acks[1].version, 2, "its version")
+eq(mine.acks[1] and mine.acks[1].role, "informed", "in the role of the inform action")
+eq(#ITAM.drMineData({ pages = { b } }).acks, 0, "somebody who is not informed has none")
+ok, why = ITAM.drAcknowledge(b, { me = { name = "erin" } })
+check(not ok, "somebody who is not informed cannot acknowledge")
+ok, why = ITAM.drAcknowledge(b, { me = carol })
+check(ok, "acknowledge: " .. tostring(why))
+local acks = ITAM.io.readSeals().acks
+eq(acks[b] and acks[b].carol and acks[b].carol.version, 2, "recorded in the seals page")
+eq(#ITAM.drMineData({ pages = { b }, me = carol }).acks, 0, "acknowledged")
+eq(#ITAM.drMineData({ pages = { b }, me = { name = "dave" } }).acks, 1, "dave still has to")
+put(b, accepted(3, "@carol @dave"))
+eq(#ITAM.drMineData({ pages = { b }, me = carol }).acks, 1, "a new version has to be acknowledged again")
+ok, why = ITAM.drAcknowledge(b, { me = carol })
+check(ok, "acknowledge the new version: " .. tostring(why))
+check(string.find(ITAM.views.drMine().html.outerHTML, "Votes to cast", 1, true), "the view")
+-- a custom role named by the quorum
+local cond, act = ITAM.cond, ITAM.actions
+ITAM.useWorkflow({ states = { draft = {}, proposed = { sealed = true }, accepted = { sealed = true, inForce = true } },
+	transitions = {
+		{ name = "submit", from = "draft", to = "proposed" },
+		{ name = "accept", from = "proposed", to = "accepted", auto = true, when = { cond.quorum("approve", "security") } },
+	} })
+put(c, "---\ntags: dr\nstatus: proposed\nversion: 1\nsecurity: \"@" .. ME .. "\"\n---\n# T\n")
+mine = ITAM.drMineData({ pages = { c } })
+eq(#mine.votes, 1, "a vote in a custom role")
+eq(mine.votes[1] and mine.votes[1].role, "security", "its role")
+ITAM.useWorkflow(ITAM.workflows.default)
+for _, short in ipairs({ "MineA", "MineB", "MineC" }) do clean(short) end
+'
+
 case_ "no workflow: the lifecycle is the configured statuses, nothing runs" '
 ITAM.useWorkflow(nil)
 eq(ITAM.workflow(), nil, "none in use")

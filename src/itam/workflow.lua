@@ -585,6 +585,7 @@ function ITAM.checkWorkflow(wf)
 	if #errors > 0 then return { errors = errors, info = info } end
 
 	local names = orderStates(wf)
+	local unreachable = {}
 	local reached = { [names[1]] = true }
 	local changed = true
 	while changed do
@@ -594,11 +595,22 @@ function ITAM.checkWorkflow(wf)
 				reached[t.to] = true
 				changed = true
 			end
+			-- a state an action puts a page in (archiveCurrent(..., "superseded")) is reached too
+			if reached[t.from] then
+				for _, action in ipairs(t.actions or {}) do
+					local info = ITAM.infoOfAction(action)
+					if info and info.reaches and wf.states[info.reaches] and not reached[info.reaches] then
+						reached[info.reaches] = true
+						changed = true
+					end
+				end
+			end
 		end
 	end
 	for _, name in ipairs(names) do
 		if not reached[name] then
 			table.insert(info, "State " .. name .. " cannot be reached from " .. names[1])
+			table.insert(unreachable, name)
 		end
 	end
 	local autos = {}
@@ -617,7 +629,7 @@ function ITAM.checkWorkflow(wf)
 				.. table.concat(autos[from], ", "))
 		end
 	end
-	return { errors = errors, info = info }
+	return { errors = errors, info = info, unreachable = unreachable }
 end
 
 -----------------------------------------------------------------------
@@ -1423,20 +1435,99 @@ local function infoOf(fn)
 	return nil
 end
 
+-- "name(a, b)": the label of a condition or action in the diagram and on the detection page
+local function labelOf(name, ...)
+	local parts = {}
+	for i = 1, select("#", ...) do
+		local value = select(i, ...)
+		if value ~= nil and type(value) ~= "table" then table.insert(parts, tostring(value)) end
+	end
+	if #parts == 0 then return name end
+	return name .. "(" .. table.concat(parts, ", ") .. ")"
+end
+
 local function describe(name, makeInfo)
 	local make = ITAM.cond[name]
 	ITAM.cond[name] = function(...)
 		local fn = make(...)
-		table.insert(ITAM.condInfo, { fn, makeInfo(...) })
+		local info = makeInfo(...)
+		info.label = info.label or labelOf(name, ...)
+		table.insert(ITAM.condInfo, { fn, info })
 		return fn
 	end
 end
 describe("isIn", function(role) return { role = role } end)
 describe("isOwnerOr", function(role) return { role = role } end)
 describe("hasRole", function(role) return { role = role } end)
-describe("allVoted", function(role) return { role = role or "deciders", votes = true } end)
-describe("quorum", function(kind, role) return { role = role or "deciders", votes = true, vote = kind } end)
-describe("majority", function(kind, role) return { role = role or "deciders", votes = true, vote = kind } end)
+describe("anyVote", function(kind) return { vote = kind } end)
+describe("allVoted", function(role) return { role = role or "deciders", votes = true, label = labelOf("allVoted", role or "deciders") } end)
+describe("quorum", function(kind, role) return { role = role or "deciders", votes = true, vote = kind, label = labelOf("quorum", kind, role or "deciders") } end)
+describe("majority", function(kind, role) return { role = role or "deciders", votes = true, vote = kind, label = labelOf("majority", kind, role or "deciders") } end)
+
+-----------------------------------------------------------------------
+-- ITAM.actionInfo
+--
+-- Like condInfo, for the actions with arguments: { function, info } with
+-- the label, the role they name (requestVotes, resolve, inform) and the
+-- state they put a page in besides the one the transition goes to
+-- (`reaches`: archiveSelf, archiveCurrent)
+-----------------------------------------------------------------------
+ITAM.actionInfo = {}
+
+local function describeAction(name, makeInfo)
+	local make = ITAM.actions[name]
+	ITAM.actions[name] = function(...)
+		local fn = make(...)
+		local info = makeInfo(...)
+		info.kind = name
+		info.label = info.label or labelOf(name, ...)
+		table.insert(ITAM.actionInfo, { fn, info })
+		return fn
+	end
+end
+describeAction("requestVotes", function(role) return { role = role or "deciders", label = labelOf("requestVotes", role or "deciders") } end)
+describeAction("resolve", function(role) return { role = role } end)
+describeAction("vote", function(kind) return { vote = kind } end)
+describeAction("deleteDraft", function(opts)
+	return { label = (opts and opts.rounds) and "deleteDraft(rounds)" or "deleteDraft" }
+end)
+describeAction("archiveSelf", function(folder, status) return { folder = folder, reaches = status } end)
+describeAction("archiveCurrent", function(folder, status) return { folder = folder, reaches = status } end)
+describeAction("moveTo", function(folder) return { folder = folder } end)
+describeAction("copyToDraft", function(folder) return { folder = folder } end)
+describeAction("inform", function(role) return { role = role or "informed", label = labelOf("inform", role or "informed") } end)
+
+-----------------------------------------------------------------------
+-- ITAM.conditionLabel(fn), ITAM.actionLabel(fn), ITAM.infoOfAction(fn)
+--
+-- The name of a condition or action as written in a configuration:
+-- "quorum(approve, deciders)", "notYetVoted"; a function that is none of
+-- the built-ins is "custom"
+-----------------------------------------------------------------------
+function ITAM.conditionLabel(fn)
+	local info = infoOf(fn)
+	if info and info.label then return info.label end
+	for key, value in pairs(ITAM.cond) do
+		if value == fn then return key end
+	end
+	return "custom"
+end
+
+function ITAM.infoOfAction(fn)
+	for _, entry in ipairs(ITAM.actionInfo) do
+		if entry[1] == fn then return entry[2] end
+	end
+	return nil
+end
+
+function ITAM.actionLabel(fn)
+	local info = ITAM.infoOfAction(fn)
+	if info and info.label then return info.label end
+	for key, value in pairs(ITAM.actions) do
+		if value == fn then return key end
+	end
+	return "custom"
+end
 
 -----------------------------------------------------------------------
 -- ITAM.rolesOf()
@@ -1511,6 +1602,9 @@ end
 ITAM.io = {
 	read = readText, write = writeText, open = openPage, sha = sha, normalise = normalise,
 	frontmatter = parseFrontmatter, state = stateOf,
+	readSeals = readSeals, writeSeals = writeSeals, orderStates = orderStates, validVotes = validVotes,
+	votedBy = votedBy, contentHash = contentHash, nameOf = nameOf, version = versionOf, info = infoOf,
+	contains = contains,
 }
 
 -----------------------------------------------------------------------

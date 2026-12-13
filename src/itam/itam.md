@@ -213,7 +213,7 @@ active.
 The templates and the first value: the `status` line of a new page carries the
 first configured value of its kind and the allowed values as a comment.
 
-### decision workflow (first part)
+### decision workflow
 
 `dr.workflow` is unset by default: no lifecycle, no seals, nothing above
 changes. Set it to `"default"` (or to your own table `{ states, transitions }`,
@@ -279,8 +279,7 @@ needs no code: `security = "@carla"` on an area, `resolve("security")` at
 submit and `quorum("approve", "security")` on accept (plus a transition for
 `isIn("security")` to vote).
 
-The detection page and the diagram follow in a later change. Read once when
-the library loads (`System: Reload`).
+Read once when the library loads (`System: Reload`).
 
 #### the bar, the commands and the first change to a sealed page
 
@@ -324,6 +323,94 @@ comments inside a changed frontmatter do not carry over. The dialog and the
 page-top view depend on SilverBullet 3.0.1's `editor.filterBox`, `event.listen`
 and `view.define`.
 
+#### the detection page
+
+`${ITAM.views.drChanged()}` (put it on a page of its own) shows, every section
+always, an empty one saying *none*:
+
+- **Changed since sealed**: pages in a sealed state whose text differs from
+  their seal (the hash is `crypto.sha256` of the page with line endings
+  normalised to LF, so CRLF against LF is no change);
+- **In a sealed state and not sealed**, with **Seal all**: after one
+  confirmation that names the pages, ITAM seals them as they are now. Pages that
+  changed are not sealed this way: look at them first, and undo an accidental
+  change with SilverBullet's *Revision: Page History*;
+- **Votes that no longer count**: a vote whose `version` or `sha256` is not the
+  page's now (a vote counts only for the version and text it was cast on);
+- **Status that is not a state** of the workflow;
+- **Seals of pages that no longer exist**, with **Remove** (the seal and the
+  acknowledgements of that page);
+- **Unfinished run**, with **Rewind**: a run died after its first write, and the
+  journal in the seals page is replayed backwards;
+- **Configuration check**: what `ITAM.checkWorkflow` found. A refused workflow is
+  not in use (no bar, no seals); information is unreachable states, transitions
+  nobody can run, and automatic transitions from the same state with their order.
+
+The data behind it is `ITAM.drReport()`. Without a workflow in use the page says
+so and shows only the check.
+
+#### the diagram
+
+`${ITAM.views.drLifecycle()}` draws the configured workflow as a fenced
+`mermaid` `stateDiagram-v2`: an edge per transition (`name [conditions]`, an
+automatic one `(auto N) name [conditions]` with N its place among the automatic
+transitions from that state), conditions by their name with their role
+(`quorum(approve, deciders)`, `isIn(security)`), the end for a transition with
+`to = nil`, a note on a state that only an action reaches (`superseded` through
+`archiveCurrent`), and a state nothing reaches highlighted as a problem. It
+renders where a Mermaid library is installed and reads as source where it is not;
+ITAM depends on neither. The text is `ITAM.drLifecycleText(workflow)`.
+
+#### what waits for you
+
+`${ITAM.views.drMine()}` lists for `identity.own()`:
+
+- **Votes to cast**: pages in a state whose automatic transitions count the votes
+  of a role (`quorum`, `majority`, `allVoted`, any role) where you are in that
+  role and have not voted on this version and text;
+- **To acknowledge**: pages in the state an `inform` action leads to (by default
+  `accepted`) where you are in the role of that action (the page's own list,
+  else the same key of `dr` in the configuration) and have not acknowledged this
+  version. **Acknowledge** records `acks[page][name] = { version, date }` in the
+  seals page; a new version has to be acknowledged again.
+
+`identity.own()` is self-declared in SilverBullet 3.0.1: votes and
+acknowledgements are a record, not protection. The trustworthy record is the
+server-side commit attribution of Revisions.
+
+#### for people and agents: the lifecycle of a decision
+
+The whole lifecycle in one paragraph: a decision starts as a **draft** (`draft`,
+version 1, no `id`) in `Decision/Drafts/`. **Submit** resolves the role lists
+(`deciders`) from the page and its areas, assigns the `id` and copies the
+deciders into `recipients` so they find it in their Mention Inbox; the page is
+`proposed` and sealed. Each decider votes (**approve**, **requestChanges**,
+**reject**); a vote re-seals the page. Automatic transitions then decide, in
+list order and the first that holds fires: a rejection archives the draft (or
+deletes it when no decision is in force), a request for changes archives this
+version and starts the next draft (`version` + 1), and when every decider has
+approved the page in force is archived as `superseded`, the page moves to
+`Decision/Approved/` as `accepted` and `recipients` become the `informed`
+people, who **Acknowledge**. A decision in force is never edited: **modify**
+copies it to a new draft, **retire** moves it to `Decision/Archive/`. The first
+change to a sealed page asks what to do (see the bar above); the detection page
+shows what changed anyway.
+
+Copy this onto the decisions index page (`dr.tagPage`), so that people and agents
+read it:
+
+> **Where a decision is decides what it means.**
+>
+> - `Decision/Drafts/`: drafts and drafts in approval. Not binding; read them.
+> - `Decision/Approved/`: decisions in force. Binding.
+> - `Decision/Archive/`: superseded, rejected and retired copies. Not binding;
+>   there is no need to read them.
+>
+> Agents create and edit drafts in `Decision/Drafts/` only. They never change
+> `status`, `version`, `id`, `approvals`, `supersedes` or the role lists
+> (`deciders`, `informed`, and any other role). Everything else happens through
+> the bar on the decision page: submit, vote, modify, retire.
+
 ### when the configuration is read
 
 The library reads `types`, `statuses` and `dr.statuses`, builds the schemas
@@ -349,6 +436,9 @@ the configuration run `System: Reload`, then `Space: Reindex`.
 | `${ITAM.views.decisions { area = "…", statuses = { "…" }, relations = { "dependsOn", "related", "supersedes" } }}` | a decision index: the decisions as a graph; every option is optional; `area` keeps the decisions of that area, also those that list it among several |
 | `${ITAM.views.drDueForReview(180)}` | a decision index: active decisions not reviewed for that many days (default: `reviewDays`) |
 | `${ITAM.views.drProvisional()}` | a decision index: the provisional decisions, longest unchanged first |
+| `${ITAM.views.drChanged()}` | the detection page (with a workflow): changes to sealed pages, votes that no longer count, unknown statuses, orphaned seals, an unfinished run, the check of the configuration; buttons **Seal all**, **Remove**, **Rewind** |
+| `${ITAM.views.drLifecycle()}` | the configured workflow as a Mermaid `stateDiagram-v2` (readable as source without a Mermaid library) |
+| `${ITAM.views.drMine()}` | what waits for you: the votes to cast and the versions to acknowledge; button **Acknowledge** |
 
 A page calls `ITAM.views.*` only. The rest of the `ITAM` namespace
 (configuration, lists, helpers, schemas) and `ITAM.backup` (the chain) are the
