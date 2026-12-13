@@ -74,8 +74,8 @@ local drSpec = {
 				description = "Number of the decision, assigned at creation and never reused."
 			},
 			deciders = {
-				type = "string",
-				description = "Who makes the call: an identity, e.g. @me."
+				anyOf = people.anyOf,
+				description = "Who makes the call: identities, one string \"@a @b\" or a list (read by ITAM.identities)."
 			},
 			owner = {
 				type = "string",
@@ -94,7 +94,7 @@ local drSpec = {
 				description = "Votes of the deciders, written by the workflow: { by, vote, date, version, sha256 }.",
 			},
 			informed = {
-				anyOf = { schema.array("string"), schema.null() },
+				anyOf = people.anyOf,
 				description = "Who is informed when the decision comes into force (identities); defaults from dr.informed.",
 			},
 			area = oneOrMore(ITAM.areaNames()),
