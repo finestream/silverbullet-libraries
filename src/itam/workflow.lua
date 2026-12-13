@@ -407,18 +407,40 @@ local function addEntry(journal, entry)
 end
 
 -----------------------------------------------------------------------
+-- journaled(run, describe, change)
+--
+-- The read-modify-write of the seals page that every journaled change
+-- is: reads it, opens the journal of the run when there is none, adds
+-- the entry `describe(data)` returns (what the change is about to
+-- overwrite), applies `change(data)` if given, and writes it, all in
+-- one write.
+-----------------------------------------------------------------------
+local function journaled(run, describe, change)
+	local data = readSeals()
+	data.journal = data.journal or { run = run.id }
+	addEntry(data.journal, describe(data))
+	if change then change(data) end
+	writeSeals(data)
+end
+
+-----------------------------------------------------------------------
 -- setSeal(run, name, entry)
 --
 -- Sets (or, with nil, removes) the seal of a page; when a run is going
 -- the previous entry is journaled with it, in the same write
 -----------------------------------------------------------------------
 local function setSeal(run, name, entry)
-	local data = readSeals()
-	if run then
-		data.journal = data.journal or { run = run.id }
-		addEntry(data.journal, { kind = "seal", name = name, existed = data.pages[name] ~= nil, old = data.pages[name] })
+	local function apply(data)
+		if entry == nil then data.pages = without(data.pages, name) else data.pages[name] = entry end
 	end
-	if entry == nil then data.pages = without(data.pages, name) else data.pages[name] = entry end
+	if run then
+		journaled(run, function(data)
+			return { kind = "seal", name = name, existed = data.pages[name] ~= nil, old = data.pages[name] }
+		end, apply)
+		return
+	end
+	local data = readSeals()
+	apply(data)
 	writeSeals(data)
 end
 
@@ -736,6 +758,34 @@ local function votedBy(votes, name)
 end
 
 -----------------------------------------------------------------------
+-- votersOf(ctx, role)
+--
+-- What the voting conditions (allVoted, quorum, majority) read first:
+-- the votes that count and the people in `role` ("deciders" when not
+-- given).
+--
+-- Returns: votes, people; or nil and the reason when nobody is in the
+-- role
+-----------------------------------------------------------------------
+local function votersOf(ctx, role)
+	role = role or "deciders"
+	local people = identities(ctx.fm[role])
+	if #people == 0 then return nil, "the decision has no " .. role end
+	return validVotes(ctx.fm, ctx.text), people
+end
+
+-----------------------------------------------------------------------
+-- atNames(list)
+--
+-- A list of identities as "@name" entries (the form of `recipients`)
+-----------------------------------------------------------------------
+local function atNames(list)
+	local names = {}
+	for _, name in ipairs(list) do table.insert(names, "@" .. name) end
+	return names
+end
+
+-----------------------------------------------------------------------
 -- siblings(ctx)
 --
 -- The other pages that carry the name of the decision (the last part
@@ -846,11 +896,9 @@ end
 -- the vote. With nobody in the role it never holds.
 -----------------------------------------------------------------------
 function ITAM.cond.allVoted(role)
-	role = role or "deciders"
 	return function(ctx)
-		local votes = validVotes(ctx.fm, ctx.text)
-		local people = identities(ctx.fm[role])
-		if #people == 0 then return false, "the decision has no " .. role end
+		local votes, people = votersOf(ctx, role)
+		if not votes then return false, people end
 		for _, person in ipairs(people) do
 			if not votedBy(votes, person) then return false, person .. " has not voted" end
 		end
@@ -865,11 +913,9 @@ end
 -- this version and text. With nobody in the role it never holds.
 -----------------------------------------------------------------------
 function ITAM.cond.quorum(kind, role)
-	role = role or "deciders"
 	return function(ctx)
-		local votes = validVotes(ctx.fm, ctx.text)
-		local deciders = identities(ctx.fm[role])
-		if #deciders == 0 then return false, "the decision has no " .. role end
+		local votes, deciders = votersOf(ctx, role)
+		if not votes then return false, deciders end
 		for _, decider in ipairs(deciders) do
 			local vote = votedBy(votes, decider)
 			if not vote or vote.vote ~= kind then return false, decider .. " has not voted " .. kind end
@@ -884,12 +930,11 @@ end
 -- More than half of `role` ("deciders" when not given) have voted `kind`
 -----------------------------------------------------------------------
 function ITAM.cond.majority(kind, role)
-	role = role or "deciders"
 	return function(ctx)
-		local deciders = identities(ctx.fm[role])
-		if #deciders == 0 then return false, "the decision has no " .. role end
+		local votes, deciders = votersOf(ctx, role)
+		if not votes then return false, deciders end
 		local count = 0
-		for _, vote in ipairs(validVotes(ctx.fm, ctx.text)) do
+		for _, vote in ipairs(votes) do
 			if vote.vote == kind and contains(deciders, vote.by) then count = count + 1 end
 		end
 		if count * 2 > #deciders then return true end
@@ -951,9 +996,7 @@ end
 function ITAM.actions.requestVotes(role)
 	role = role or "deciders"
 	return function(ctx)
-		local names = {}
-		for _, name in ipairs(identities(ctx.fm[role])) do table.insert(names, "@" .. name) end
-		ctx.setFrontmatter(ctx.page, { recipients = names })
+		ctx.setFrontmatter(ctx.page, { recipients = atNames(identities(ctx.fm[role])) })
 	end
 end
 
@@ -977,9 +1020,7 @@ function ITAM.actions.resolve(role)
 		add(identities(ctx.fm[role]))
 		add(ITAM.areaRole(ctx.fm, role))
 		if #names == 0 then return end
-		local text = {}
-		for _, name in ipairs(names) do table.insert(text, "@" .. name) end
-		local joined = table.concat(text, " ")
+		local joined = table.concat(atNames(names), " ")
 		if ctx.fm[role] ~= joined then ctx.setFrontmatter(ctx.page, { [role] = joined }) end
 	end
 end
@@ -1152,8 +1193,7 @@ function ITAM.actions.inform(role)
 	return function(ctx)
 		local list = identities(ctx.fm[role])
 		if #list == 0 then list = identities(ctx.config.dr[role]) end
-		local names = {}
-		for _, name in ipairs(list) do table.insert(names, "@" .. name) end
+		local names = atNames(list)
 		if #names == 0 then names = nil end
 		ctx.setFrontmatter(ctx.page, { recipients = names }, { "recipients" })
 	end
@@ -1226,9 +1266,7 @@ end
 -----------------------------------------------------------------------
 local function journalPage(run, name)
 	local old = readText(name)
-	local data = readSeals()
-	addEntry(data.journal, { kind = "page", name = name, existed = old ~= nil, old = old })
-	writeSeals(data)
+	journaled(run, function() return { kind = "page", name = name, existed = old ~= nil, old = old } end)
 end
 
 -----------------------------------------------------------------------
@@ -1271,12 +1309,11 @@ local function makeCtx(run, transition)
 	-- the next id: counted in the seals page (journaled), because the index lags behind a run
 	function ctx.nextId()
 		beforeWrite(run)
-		local data = readSeals()
 		local id = ITAM.drNextId()
-		if tonumber(data.nextId) and tonumber(data.nextId) > id then id = tonumber(data.nextId) end
-		addEntry(data.journal, { kind = "nextId", existed = data.nextId ~= nil, old = data.nextId })
-		data.nextId = id + 1
-		writeSeals(data)
+		journaled(run, function(data)
+			if tonumber(data.nextId) and tonumber(data.nextId) > id then id = tonumber(data.nextId) end
+			return { kind = "nextId", existed = data.nextId ~= nil, old = data.nextId }
+		end, function(data) data.nextId = id + 1 end)
 		return id
 	end
 	function ctx.unseal(name)
