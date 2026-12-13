@@ -333,7 +333,7 @@ function Kanboard.updateCacheEntry(kbTask, cachePage, reference)
 	local tasks = query [[
         from index.tag "task"
         where page == cachePage
-          and kbId == tostring(kbTask.id)
+          and kbId == tonumber(kbTask.id)
     ]]
 	local text = space.readPage(cachePage)
 	if # tasks == 0 then
@@ -341,7 +341,8 @@ function Kanboard.updateCacheEntry(kbTask, cachePage, reference)
 	elseif # tasks == 1 then
 		-- Replace.
 		local task = tasks[1]
-		text = text:sub(1, task.pos - 1) .. entry .. text:sub(task.toPos + 1)
+		-- pos is the 0-based offset of the list marker, so the text before it is sub(1, pos)
+		text = text:sub(1, task.pos) .. entry .. text:sub(task.toPos + 1)
 	else
 		Library.notify(Library.ERROR, "Cache contains duplicate kbId - perform a full update" .. kbTask.id)
 		return
