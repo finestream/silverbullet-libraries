@@ -129,7 +129,8 @@ test: all testspace
 # test-workflow: the automated tests. Builds the test space with the default
 # workflow on, starts SilverBullet in Docker, waits for the new code and runs
 # test/utilities.sh (Utilities), test/imagegallery.sh (ImageGallery), test/kanboard.sh
-# (Kanboard, against a stubbed Kanboard server) and then test/workflow.sh (the ITAM
+# (Kanboard, against a stubbed Kanboard server), test/itam.sh (ITAM outside the decision
+# lifecycle) and then test/workflow.sh (the ITAM
 # decision lifecycle, which creates and deletes pages) against its Runtime API.
 test-workflow: all
 	@$(MAKE) --no-print-directory testspace ITAM_DR_WORKFLOW=default
@@ -138,6 +139,7 @@ test-workflow: all
 	@bash test/utilities.sh "http://localhost:$(SB_HOST_PORT)/test" "$$(sed -n 's/^API token: //p' test/serve.log)"
 	@bash test/imagegallery.sh "http://localhost:$(SB_HOST_PORT)/test" "$$(sed -n 's/^API token: //p' test/serve.log)"
 	@bash test/kanboard.sh "http://localhost:$(SB_HOST_PORT)/test" "$$(sed -n 's/^API token: //p' test/serve.log)"
+	@bash test/itam.sh "http://localhost:$(SB_HOST_PORT)/test" "$$(sed -n 's/^API token: //p' test/serve.log)"
 	@bash test/workflow.sh "http://localhost:$(SB_HOST_PORT)/test" "$$(sed -n 's/^API token: //p' test/serve.log)"
 
 testspace: all

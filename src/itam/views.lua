@@ -448,18 +448,14 @@ local function serviceView(name, page)
 		local shown = string.gsub(runs, "[\r\n]", " ")
 		table.insert(parts, "**License:** " .. fence .. " " .. shown .. " " .. fence .. "\n")
 	end
-	for _, part in ipairs({
-		section("Policies", { "policy", "type" },
-			pageRows(sortByType(policies, "policy"), { "type" })),
-		section("Exposes", { "service", "hostname", "auth" },
-			pageRows(sortByName(ITAM.views.linkedTo("service", "exposedVia", name)), { "hostname", "auth" })),
-		section("Logs in", { "service", "hostname" },
-			pageRows(sortByName(ITAM.views.linkedTo("service", "authVia", name)), { "hostname" })),
-		section("Used by", { "name", "type" },
-			pageRows(sortByName(ITAM.views.linkedTo("component", "dependsOn", name)), { "type" })),
-	}) do
-		table.insert(parts, part)
-	end
+	table.insert(parts, section("Policies", { "policy", "type" },
+		pageRows(sortByType(policies, "policy"), { "type" })))
+	table.insert(parts, section("Exposes", { "service", "hostname", "auth" },
+		pageRows(sortByName(ITAM.views.linkedTo("service", "exposedVia", name)), { "hostname", "auth" })))
+	table.insert(parts, section("Logs in", { "service", "hostname" },
+		pageRows(sortByName(ITAM.views.linkedTo("service", "authVia", name)), { "hostname" })))
+	table.insert(parts, section("Used by", { "name", "type" },
+		pageRows(sortByName(ITAM.views.linkedTo("component", "dependsOn", name)), { "type" })))
 	return parts
 end
 

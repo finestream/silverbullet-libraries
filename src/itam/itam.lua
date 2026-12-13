@@ -432,14 +432,7 @@ end
 -- active (due for review). Read when the library loads, as the schemas
 -- are.
 -----------------------------------------------------------------------
-ITAM.drStatuses = drStatusNames
-ITAM.drDots = {}
-ITAM.drActive = {}
-for _, name in ipairs(drStatusNames) do
-	local definition = drStatusByName[name]
-	if definition.dot then ITAM.drDots[name] = definition.dot end
-	if definition.active then ITAM.drActive[name] = true end
-end
+ITAM.applyDrStates(drStatusNames, drStatusByName)
 
 -----------------------------------------------------------------------
 -- ITAM.drStatusOf(name)
@@ -585,6 +578,19 @@ function ITAM.hasTag(page, tagName)
 		if t == tagName then return true end
 	end
 	return false
+end
+
+-----------------------------------------------------------------------
+-- ITAM.node(tag, attributes, text)
+--
+-- A DOM element of the Std `dom` API, with `text` as a text node (never
+-- as markdown: a string child of a dom spec is rendered as markdown).
+-- Shared by the views with buttons (drviews.lua) and the decision bar.
+-----------------------------------------------------------------------
+function ITAM.node(tag, attributes, text)
+	local element = dom[tag](attributes or {})
+	if text ~= nil then element.appendChild(js.window.document.createTextNode(tostring(text))) end
+	return element
 end
 
 -----------------------------------------------------------------------
