@@ -640,13 +640,16 @@ ITAM.bar.ask = function(options)
 	for _, o in ipairs(options) do table.insert(offered, o.name) end
 	return { name = "Discard" }
 end
+local function pause(ms)
+	js.window.eval("new Promise(function (r) { setTimeout(r, " .. ms .. "); })")
+end
 local function open(name)
 	editor.navigate(name)
 	for _ = 1, 40 do
 		if editor.getCurrentPage() == name then break end
-		sleep(250)
+		pause(250)
 	end
-	sleep(500)
+	pause(500)
 end
 clean("Qa")
 clean("Qb")
@@ -701,13 +704,16 @@ ITAM.bar.quiet = true
 local went = nil
 local go0 = ITAM.bar.go
 ITAM.bar.go = function(page) went = page end
+local function pause(ms)
+	js.window.eval("new Promise(function (r) { setTimeout(r, " .. ms .. "); })")
+end
 local function open(name)
 	editor.navigate(name)
 	for _ = 1, 40 do
 		if editor.getCurrentPage() == name then break end
-		sleep(250)
+		pause(250)
 	end
-	sleep(500)
+	pause(500)
 end
 clean("Qc")
 local name = "Decision/Approved/Qc"
