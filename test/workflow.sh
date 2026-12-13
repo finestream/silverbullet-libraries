@@ -181,9 +181,9 @@ eq(fmOf("Decision/Drafts/Alpha").version, 2, "draft version")
 eq(fmOf("Decision/Drafts/Alpha").status, "draft", "draft status")
 eq(fmOf("Decision/Approved/Alpha").status, "accepted", "the page in force stays")
 ok, why = run("Decision/Approved/Alpha", "modify")
-check(not ok and string.find(why, "open draft", 1, true), "modify refused with an open draft: " .. tostring(why))
+check(not ok and string.find(why, "open as a draft", 1, true), "modify refused with an open draft: " .. tostring(why))
 ok, why = run("Decision/Approved/Alpha", "retire")
-check(not ok and string.find(why, "open draft", 1, true), "retire refused with an open draft: " .. tostring(why))
+check(not ok and string.find(why, "open as a draft", 1, true), "retire refused with an open draft: " .. tostring(why))
 -- version 2 comes into force, version 1 is superseded
 accept()
 eq(fmOf("Decision/Approved/Alpha").version, 2, "version in force")
@@ -624,10 +624,13 @@ m = ITAM.bar.model(name)
 eq(m.progress.text, "1 of 2", "one vote")
 local approve = nil
 for _, b in ipairs(m.buttons) do if b.name == "approve" then approve = b end end
-check(approve and not approve.ok and string.find(approve.reason or "", "voted", 1, true), "approve is disabled with its reason")
+check(approve == nil, "approve is hidden for the person who voted")
+local avail = nil
+for _, b in ipairs(ITAM.available(name)) do if b.name == "approve" then avail = b end end
+check(avail and not avail.ok and avail.hidden and string.find(avail.reason or "", "voted", 1, true), "approve is hidden, with its reason")
 local html = ITAM.bar.render(name).outerHTML
-check(string.find(html, "1 of 2 voted", 1, true), "the bar shows the votes: " .. html)
-check(string.find(html, "disabled", 1, true), "a refused transition is a disabled button")
+check(string.find(html, "1 of 2 voted", 1, true), "the progress stays: " .. html)
+check(not string.find(html, "approve", 1, true), "no vote button once voted: " .. html)
 check(not string.find(ITAM.bar.render("Decision/Drafts/NoSuchPage").outerHTML, "button", 1, true), "an empty bar for another page")
 clean("Qd")
 '
@@ -726,13 +729,16 @@ check(ok, "retire after Yes: " .. tostring(why))
 eq(get(name), nil, "the page left Approved")
 check(get("Decision/Archive/Cf v1") ~= nil, "the archive page exists")
 clean("Cf")
--- an open draft: refused with its reason, no question
+-- an open draft: blocked, no question (the picker is a stand-in that cancels)
 put(name, "---\ntags: dr\nstatus: accepted\nversion: 1\nowner: \"@" .. ME .. "\"\ndeciders: \"@" .. ME .. "\"\n---\n# Title\n")
 ITAM.seal(name)
 put("Decision/Drafts/Cf", draftText())
 asked = 0
+local pick0 = ITAM.bar.pick
+ITAM.bar.pick = function(spec) return nil end
 ok, why = ITAM.bar.invoke(name, "retire")
-check(not ok and string.find(tostring(why), "open draft", 1, true), "refused with its reason: " .. tostring(why))
+ITAM.bar.pick = pick0
+check(not ok and string.find(tostring(why), "open as a draft", 1, true), "refused with its reason: " .. tostring(why))
 eq(asked, 0, "a refused transition does not ask")
 clean("Cf")
 -- the forms of confirm
@@ -766,6 +772,105 @@ ITAM.useWorkflow(ITAM.workflows.default)
 ITAM.bar.confirm = confirm0
 ITAM.bar.quiet = false
 clean("Cf")
+'
+
+case_ "confirm picker, hidden and blocked transitions" '
+ITAM.bar.quiet = true
+local confirm0, pick0, go0 = ITAM.bar.confirm, ITAM.bar.pick, ITAM.bar.go
+-- confirmOptions: Cancel first
+local spec = ITAM.bar.confirmOptions("Retire this decision?", "Decision/Approved/Pk", "retire")
+eq(spec.label, "retire \"Pk\"?", "the label is the generic question")
+eq(spec.help, "Retire this decision?", "the help text is the configured question")
+eq(spec.options[1].name, "Cancel", "Cancel first")
+eq(spec.options[2].name, "retire", "then the transition")
+check(spec.options[1].orderId < spec.options[2].orderId, "Cancel has the lower orderId")
+-- the default confirm: only the transition option runs it
+local picked = nil
+ITAM.bar.pick = function(s) return picked end
+picked = { name = "Cancel" }
+eq(ITAM.bar.confirm("Q?", "retire", "Decision/Approved/Pk"), false, "Cancel does not confirm")
+picked = nil
+eq(ITAM.bar.confirm("Q?", "retire", "Decision/Approved/Pk"), false, "Escape does not confirm")
+picked = { name = "retire" }
+eq(ITAM.bar.confirm("Q?", "retire", "Decision/Approved/Pk"), true, "the transition option confirms")
+-- retire through invoke: Cancel runs nothing, the transition runs it
+clean("Pk")
+local name = "Decision/Approved/Pk"
+put(name, "---\ntags: dr\nstatus: accepted\nversion: 1\nowner: \"@" .. ME .. "\"\ndeciders: \"@" .. ME .. "\"\n---\n# Title\n\nBody\n")
+ITAM.seal(name)
+local before = yaml.stringify(ITAM.io.readSeals())
+picked = { name = "Cancel" }
+local ok, why = ITAM.bar.invoke(name, "retire")
+check(not ok, "Cancel: nothing runs")
+check(get(name) ~= nil and get("Decision/Archive/Pk v1") == nil, "Cancel: nothing written")
+eq(yaml.stringify(ITAM.io.readSeals()), before, "Cancel: seals unchanged")
+-- bob is neither owner nor decider: modify and retire are hidden
+local hidden = {}
+for _, b in ipairs(ITAM.available(name, { me = BOB })) do hidden[b.name] = b.hidden end
+eq(hidden.modify, true, "modify is hidden for bob")
+eq(hidden.retire, true, "retire is hidden for bob")
+picked = { name = "retire" }
+ok, why = ITAM.bar.invoke(name, "retire")
+check(ok, "retire after picking it: " .. tostring(why))
+clean("Pk")
+-- the owner with an open draft: modify and retire are blocked, with the offer
+put(name, "---\ntags: dr\nstatus: accepted\nversion: 1\nowner: \"@" .. ME .. "\"\ndeciders: \"@" .. ME .. "\"\n---\n# Title\n\nBody\n")
+ITAM.seal(name)
+put("Decision/Drafts/Pk", draftText())
+local blocked = {}
+for _, b in ipairs(ITAM.available(name)) do blocked[b.name] = b end
+for _, which in ipairs({ "modify", "retire" }) do
+	local b = blocked[which]
+	check(b and not b.ok and not b.hidden, which .. " is blocked, not hidden")
+	check(b and string.find(b.reason or "", "make the change there, or delete the draft first", 1, true), which .. " reason says what to do: " .. tostring(b and b.reason))
+	eq(b and b.offer and b.offer.name, "Open the draft", which .. " offer")
+	eq(b and b.offer and b.offer.page, "Decision/Drafts/Pk", which .. " offer names the draft")
+end
+local html = ITAM.bar.render(name).outerHTML
+check(string.find(html, "modify", 1, true) and not string.find(html, "disabled", 1, true), "blocked buttons are drawn, not disabled: " .. html)
+-- a click on blocked modify: the picker, the offer opens the draft, nothing is written
+local seen, went = nil, nil
+ITAM.bar.go = function(page) went = page end
+ITAM.bar.pick = function(s) seen = s return { name = "Open the draft" } end
+local textBefore, sealsBefore = get(name), yaml.stringify(ITAM.io.readSeals())
+ok, why = ITAM.bar.invoke(name, "modify")
+check(not ok, "blocked modify does not run")
+eq(seen and seen.label, "modify is not possible yet", "the label of the blocked picker")
+check(seen and string.find(seen.help or "", "open as a draft", 1, true), "the help text is the reason")
+eq(seen and seen.options[1].name, "Open the draft", "the offer comes first")
+eq(seen and seen.options[2].name, "Cancel", "then Cancel")
+eq(went, "Decision/Drafts/Pk", "ITAM.bar.go gets the draft")
+eq(get(name), textBefore, "nothing written to the page")
+eq(yaml.stringify(ITAM.io.readSeals()), sealsBefore, "nothing written to the seals")
+went = nil
+ITAM.bar.pick = function(s) return { name = "Cancel" } end
+ITAM.bar.invoke(name, "modify")
+eq(went, nil, "Cancel: nothing happens")
+clean("Pk")
+-- a state condition first and a person condition second, the person condition failing: hidden
+local function plain(conditions)
+	local wf = { states = { a = {}, b = {} }, transitions = { { name = "go", from = "a", to = "b", when = conditions } } }
+	check(#ITAM.useWorkflow(wf).errors == 0, "custom workflow is valid")
+	put("Decision/Drafts/Pk", "---\ntags: dr\nstatus: a\n---\nBody\n")
+	local entry = ITAM.available("Decision/Drafts/Pk")[1]
+	wipe("Decision/Drafts/Pk")
+	return entry
+end
+local stateFails = function(ctx) return false, "State is wrong." end
+local personFails = function(ctx) return false, "Not you.", { person = true } end
+local e = plain({ stateFails, personFails })
+check(e and e.hidden and not e.ok, "the person condition hides the transition, whatever the order")
+eq(e and e.reason, "State is wrong.", "the first reason is kept")
+e = plain({ personFails, stateFails })
+check(e and e.hidden, "the same in the other order")
+e = plain({ function(ctx) return false, "Do X first.", { offer = { name = "Open X", page = "X" } } end })
+check(e and not e.ok and not e.hidden, "a custom offer is blocked, not hidden")
+eq(e and e.offer and e.offer.name, "Open X", "the custom offer")
+eq(e and e.offer and e.offer.page, "X", "the custom offer page")
+ITAM.useWorkflow(ITAM.workflows.default)
+ITAM.bar.confirm, ITAM.bar.pick, ITAM.bar.go = confirm0, pick0, go0
+ITAM.bar.quiet = false
+clean("Pk")
 '
 
 case_ "question: Open the draft, and Modify moves the change to the draft" '

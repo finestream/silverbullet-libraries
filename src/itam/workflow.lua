@@ -18,16 +18,27 @@
 --                auto, when, actions }. `to = from` is allowed for a
 --                manual transition (a vote); `to = nil` leaves the
 --                lifecycle. `when` is a list of conditions
---                `function(ctx) -> ok, reason`, all must hold;
+--                `function(ctx) -> ok, reason, info`, all must hold;
 --                `actions` a list of `function(ctx)`, called in order.
 --                An automatic transition (`auto = true`) has no button.
+--                The reason says what to do. `info` is optional:
+--                `{ person = true }` the condition is about the person
+--                (who they are, what they did), not the decision;
+--                `{ offer = { name = "Open the draft", page = <page> } }`
+--                something to do instead. The bar evaluates all
+--                conditions of a manual transition: with a failing one
+--                that says `person` the button is hidden, otherwise a
+--                failing transition is shown blocked and a click offers
+--                the `offer` (and Cancel). Example:
+--                  function(ctx) return false, "Do X first.", { offer = { name = "Open X", page = "X" } } end
 --                `confirm` (optional, manual transitions only) asks
 --                before the bar or the command runs the transition,
---                after the conditions hold: `true` asks `<name> "<page>"?`,
---                a string is the question, a function `function(ctx) ->
---                string|nil` returns it (nil: no question; it writes
---                nothing); missing or false asks nothing. ITAM.run never
---                asks. Example:
+--                after the conditions hold, in a picker whose first
+--                option is Cancel (Enter cancels): `true` asks
+--                `<name> "<page>"?`, a string is the question, a function
+--                `function(ctx) -> string|nil` returns it (nil: no
+--                question; it writes nothing); missing or false asks
+--                nothing. ITAM.run never asks. Example:
 --                  confirm = "Retire this decision? It leaves force and moves to the archive."
 --
 -- The engine (ITAM.run): a manual transition is checked and run, then
@@ -841,13 +852,20 @@ end
 -----------------------------------------------------------------------
 -- Conditions: ITAM.cond.*
 --
--- `function(ctx) -> ok, reason`. Plain ones are used as they are
+-- `function(ctx) -> ok, reason, info`. Plain ones are used as they are
 -- (`notYetVoted`), those with arguments are factories (`quorum("approve")`).
+-- The reason says what to do, not only what is wrong. `info` is optional:
+-- { person = true } the condition is about the person (who they are, what
+-- they did), so the bar hides the transition for them; { offer = { name,
+-- page } } something to do instead (the bar opens `page`).
 -----------------------------------------------------------------------
+
+-- the condition failed because of the person
+local PERSON = { person = true }
 
 function ITAM.cond.isOwner(ctx)
 	if contains(identities(ctx.fm.owner), nameOf(ctx.me)) then return true end
-	return false, "only the owner can do this"
+	return false, "Only the owner can do this: ask the owner.", PERSON
 end
 
 -----------------------------------------------------------------------
@@ -859,7 +877,7 @@ end
 function ITAM.cond.isIn(role)
 	return function(ctx)
 		if contains(identities(ctx.fm[role]), nameOf(ctx.me)) then return true end
-		return false, "only " .. role .. " can do this"
+		return false, "Only people in " .. role .. " can do this: ask one of them, or add yourself to " .. role .. ".", PERSON
 	end
 end
 
@@ -868,7 +886,7 @@ function ITAM.cond.isOwnerOr(role)
 	return function(ctx)
 		local me = nameOf(ctx.me)
 		if contains(identities(ctx.fm.owner), me) or contains(identities(ctx.fm[role]), me) then return true end
-		return false, "only the owner or " .. role .. " can do this"
+		return false, "Only the owner or people in " .. role .. " can do this: ask one of them, or add yourself to " .. role .. ".", PERSON
 	end
 end
 
@@ -881,7 +899,7 @@ end
 function ITAM.cond.hasRole(role)
 	return function(ctx)
 		if #identities(ctx.fm[role]) > 0 or #ITAM.areaRole(ctx.fm, role) > 0 then return true end
-		return false, "the decision has no " .. role
+		return false, "The decision has no " .. role .. ": add them in `" .. role .. "`, or give its area default " .. role .. "."
 	end
 end
 
@@ -891,7 +909,7 @@ end
 
 function ITAM.cond.notYetVoted(ctx)
 	if votedBy(validVotes(ctx.fm, ctx.text), nameOf(ctx.me)) then
-		return false, "you have voted on this version"
+		return false, "You have voted on this version: your vote counts until the decision changes.", PERSON
 	end
 	return true
 end
@@ -960,14 +978,20 @@ end
 
 function ITAM.cond.noPageInForce(ctx)
 	local current = inForcePage(ctx)
-	if current then return false, current .. " is in force" end
+	if current then
+		return false, current .. " is in force: change that page, or retire it first.",
+			{ offer = { name = "Open the page in force", page = current } }
+	end
 	return true
 end
 
 function ITAM.cond.noOpenDraft(ctx)
 	for _, sibling in ipairs(siblings(ctx)) do
 		if not stateOf(sibling.state).inForce then
-			return false, "there is an open draft: " .. sibling.name
+			local version = parseFrontmatter(readText(sibling.name) or "").version
+			local label = version ~= nil and ("Version " .. tostring(version) .. " is") or "A new version is"
+			return false, label .. " open as a draft (" .. sibling.name .. "): make the change there, or delete the draft first.",
+				{ offer = { name = "Open the draft", page = sibling.name } }
 		end
 	end
 	return true
@@ -1361,6 +1385,31 @@ local function holds(ctx, conditions)
 end
 
 -----------------------------------------------------------------------
+-- evaluate(ctx, conditions)
+--
+-- Every condition, without stopping at the first that fails (for the bar).
+--
+-- Returns: { ok, reason (of the first that fails), hidden (a failing
+-- condition says `person`), offer (of the first failing one that has one) }
+-----------------------------------------------------------------------
+local function evaluate(ctx, conditions)
+	local result = { ok = true, hidden = false }
+	for _, condition in ipairs(conditions or {}) do
+		ctx.refresh()
+		local ok, reason, info = condition(ctx)
+		if not ok then
+			result.ok = false
+			if result.reason == nil then result.reason = reason or "a condition does not hold" end
+			if type(info) == "table" then
+				if info.person then result.hidden = true end
+				if result.offer == nil and type(info.offer) == "table" then result.offer = info.offer end
+			end
+		end
+	end
+	return result
+end
+
+-----------------------------------------------------------------------
 -- perform(run, transition)
 --
 -- Runs the actions of a transition, then sets the status to its target
@@ -1434,8 +1483,11 @@ end
 -- ITAM.available(name)
 --
 -- The manual transitions from the state of a page, for the bar and the
--- commands: a list of { name, to, ok, reason }; `ok` false with the
--- reason of the first condition that does not hold. Nothing is written.
+-- commands: a list of { name, to, ok, reason, hidden, offer }; `ok` false
+-- with the reason of the first condition that does not hold. All
+-- conditions are evaluated: `hidden` when a failing one is about the
+-- person (see ITAM.cond), `offer` { name, page } what a failing one
+-- offers instead. Nothing is written.
 -----------------------------------------------------------------------
 function ITAM.available(name, opts)
 	opts = opts or {}
@@ -1448,8 +1500,9 @@ function ITAM.available(name, opts)
 	for _, t in ipairs(active.transitions) do
 		if not t.auto and t.from == state then
 			local ctx = makeCtx(run, t)
-			local ok, reason = holds(ctx, t.when)
-			table.insert(list, { name = t.name, to = t.to, ok = ok, reason = reason })
+			local result = evaluate(ctx, t.when)
+			table.insert(list, { name = t.name, to = t.to, ok = result.ok, reason = result.reason,
+				hidden = result.hidden, offer = result.offer })
 		end
 	end
 	return list

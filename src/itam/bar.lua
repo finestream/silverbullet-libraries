@@ -7,7 +7,9 @@
 --   bar        a view on top of every decision page: state, version,
 --              seal, the people of the roles the workflow names, the
 --              votes so far, and one button per manual transition
---              (disabled with the reason of the condition that fails)
+--              (hidden when a failing condition is about the person;
+--              muted with the reason as its tooltip when blocked, a
+--              click offers what to do instead)
 --   question   the first change to a page in a sealed state asks what
 --              to do: start a new draft with the change (a manual
 --              transition to a state that is not sealed), open the
@@ -65,7 +67,9 @@ end
 -- Returns: nil when the page is not a decision of the workflow, else
 -- { page, state, dot, version, seal ("sealed", "changed", "unsealed"),
 --   roles = { { role, people } }, progress = { text, role, ... } or nil,
---   buttons = { { name, to, ok, reason } } }
+--   buttons = { { name, to, ok, reason, hidden, offer } } } (the
+--   transitions hidden for this person are left out; a button that is
+--   not `ok` is blocked)
 -----------------------------------------------------------------------
 function ITAM.bar.model(name)
 	local text = name and ITAM.io.read(name)
@@ -78,21 +82,28 @@ function ITAM.bar.model(name)
 		for _, person in ipairs(ITAM.identities(fm[role])) do table.insert(people, "@" .. person) end
 		table.insert(roles, { role = role, people = people })
 	end
+	local buttons = {}
+	for _, entry in ipairs(ITAM.available(name)) do
+		if not entry.hidden then table.insert(buttons, entry) end
+	end
 	return {
 		page = name, state = fm.status, dot = ITAM.drDots[fm.status] or "",
 		version = tonumber(fm.version) or 1, seal = ITAM.sealState(name),
-		roles = roles, progress = ITAM.progress(name), buttons = ITAM.available(name),
+		roles = roles, progress = ITAM.progress(name), buttons = buttons,
 	}
 end
 
 -----------------------------------------------------------------------
--- ITAM.bar.go(page), ITAM.bar.ask(options), ITAM.bar.quiet
+-- ITAM.bar.go(page), ITAM.bar.ask(options), ITAM.bar.pick(spec),
+-- ITAM.bar.confirm(question, transitionName, page), ITAM.bar.quiet
 --
--- The two things that need a person, as replaceable functions so that
--- test/workflow.sh can drive the question without a browser: go opens a
--- page, ask shows the options (editor.filterBox) and returns the option
--- picked or nil. `quiet` set stops the pageModified handler (the test
--- calls it itself).
+-- The things that need a person, as replaceable functions so that
+-- test/workflow.sh can drive them without a browser: go opens a page,
+-- ask shows the options of the first-change question (editor.filterBox)
+-- and returns the option picked or nil, pick shows { label, help,
+-- options } (the confirmation and the blocked-transition question) the
+-- same way, confirm asks the question of a transition with `confirm`.
+-- `quiet` set stops the pageModified handler (the test calls it itself).
 -----------------------------------------------------------------------
 function ITAM.bar.go(page)
 	pcall(editor.navigate, page)
@@ -102,38 +113,115 @@ function ITAM.bar.ask(options)
 	return editor.filterBox("This page is sealed", options, "The text has been changed. What now?")
 end
 
+function ITAM.bar.pick(spec)
+	return editor.filterBox(spec.label, spec.options, spec.help)
+end
+
 -----------------------------------------------------------------------
--- ITAM.bar.confirm(question)
+-- ITAM.bar.confirmOptions(question, page, transitionName)
 --
--- Shows the question of a transition with `confirm` (editor.confirm);
+-- The picker of a confirmation as data: the label is the generic
+-- question `<transition> "<page>"?`, the help text the question, the
+-- options Cancel (orderId 0) and then the transition (orderId 1). With
+-- nothing typed the picker orders by orderId, so Cancel is highlighted
+-- and Enter cancels (editor.confirm cannot do that: its OK button takes
+-- Enter).
+--
+-- Returns: { label, help, options }
+-----------------------------------------------------------------------
+function ITAM.bar.confirmOptions(question, page, transitionName)
+	local short = string.match(page or "", "[^/]+$") or tostring(page)
+	return {
+		label = transitionName .. " \"" .. short .. "\"?",
+		help = question,
+		options = {
+			{ name = "Cancel", description = "Do nothing", orderId = 0 },
+			{ name = transitionName, description = "Run " .. transitionName, orderId = 1 },
+		},
+	}
+end
+
+-----------------------------------------------------------------------
+-- ITAM.bar.confirm(question, transitionName, page)
+--
+-- Shows the question of a transition with `confirm` as a picker;
 -- replaceable like ask and go.
 --
--- Returns: true or false (Cancel and Escape are false)
+-- Returns: true when the transition's own option is picked, false for
+-- Cancel and Escape
 -----------------------------------------------------------------------
-function ITAM.bar.confirm(question)
-	return editor.confirm(question) == true
+function ITAM.bar.confirm(question, transitionName, page)
+	local picked = ITAM.bar.pick(ITAM.bar.confirmOptions(question, page, transitionName))
+	return picked ~= nil and picked.name == transitionName
+end
+
+-----------------------------------------------------------------------
+-- ITAM.bar.blockedOptions(entry)
+--
+-- The picker of a click on a blocked transition (an entry of
+-- ITAM.available): the label says it is not possible yet, the help text
+-- is the reason, the options are the offer (highlighted: opening a page
+-- is harmless) and Cancel.
+--
+-- Returns: { label, help, options }
+-----------------------------------------------------------------------
+function ITAM.bar.blockedOptions(entry)
+	local options = {}
+	if entry.offer then
+		table.insert(options, { name = entry.offer.name, description = entry.offer.page, orderId = 0 })
+	end
+	table.insert(options, { name = "Cancel", description = "Do nothing", orderId = 1 })
+	return { label = entry.name .. " is not possible yet", help = entry.reason, options = options }
+end
+
+-----------------------------------------------------------------------
+-- ITAM.bar.blocked(entry)
+--
+-- A click on a blocked transition: shows ITAM.bar.blockedOptions and
+-- opens the page of the offer through ITAM.bar.go when it is picked.
+-- Writes nothing.
+-----------------------------------------------------------------------
+function ITAM.bar.blocked(entry)
+	local shown, picked = pcall(ITAM.bar.pick, ITAM.bar.blockedOptions(entry))
+	if shown and picked and entry.offer and picked.name == entry.offer.name then
+		ITAM.bar.go(entry.offer.page)
+	end
 end
 
 -----------------------------------------------------------------------
 -- ITAM.bar.invoke(name, transitionName)
 --
 -- Runs a manual transition on a page and tells the person what
--- happened. A transition with `confirm` asks first, after its conditions
--- hold (one that would be refused is refused with its reason, without a
--- question); No means nothing runs and nothing is written. When the run ends on another page (a new draft, a page
+-- happened. A transition hidden for the person is refused with its
+-- reason (a notification); a blocked one opens the picker of
+-- ITAM.bar.blocked and runs nothing; an allowed one with `confirm` asks
+-- first (ITAM.bar.confirm): Cancel means nothing runs and nothing is
+-- written. When the run ends on another page (a new draft, a page
 -- moved to another folder) and `name` is the open page, the editor
 -- goes there. A run from the bar does not ask the first-change question.
 --
 -- Returns: true, or false and the reason
 -----------------------------------------------------------------------
 function ITAM.bar.invoke(name, transitionName)
+	local entry = nil
+	for _, candidate in ipairs(ITAM.available(name)) do
+		if candidate.name == transitionName then entry = candidate end
+	end
+	if entry and entry.hidden then
+		notify("ITAM: " .. transitionName .. " refused: " .. tostring(entry.reason), "error")
+		return false, entry.reason
+	end
+	if entry and not entry.ok then
+		ITAM.bar.blocked(entry)
+		return false, entry.reason
+	end
 	local question, refusal = ITAM.confirmation(name, transitionName)
 	if refusal then
 		notify("ITAM: " .. transitionName .. " refused: " .. tostring(refusal), "error")
 		return false, refusal
 	end
 	if question then
-		local asked, yes = pcall(ITAM.bar.confirm, question)
+		local asked, yes = pcall(ITAM.bar.confirm, question, transitionName, name)
 		if not asked or yes ~= true then return false, "cancelled" end
 	end
 	local was = busy
@@ -181,11 +269,12 @@ function ITAM.bar.render(name)
 		end
 	end
 	for _, button in ipairs(model.buttons) do
+		-- a blocked button takes the click (it opens the picker), so it is muted, not disabled
 		local attributes = {
 			title = button.reason or button.name,
 			onclick = function() ITAM.bar.invoke(name, button.name) end,
 		}
-		if not button.ok then attributes.disabled = "disabled" end
+		if not button.ok then attributes.style = "opacity:0.5;" end
 		bar.appendChild(node("button", attributes, button.name))
 	end
 	return bar
