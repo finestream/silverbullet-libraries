@@ -273,8 +273,9 @@ a decision in `Decision/Drafts/`, `Decision/Approved/` and `Decision/Archive/`.
   `<transition> is not possible yet` with the reason as help text and the offer
   (highlighted) and **Cancel** as options. A command for a transition that is
   hidden for the person refuses with its reason in a notification.
-  `ITAM.available(page)` returns `name`, `to`, `ok`, `reason`, `hidden` and
-  `offer`.
+  `ITAM.available(page)` returns `name`, `to`, `ok`, `reason`, `hidden`,
+  `offer`, `destructive` and, for an `ok` transition, `question` (what is asked
+  before it runs, or nil), so the conditions are evaluated once per click.
 - A vote counts only for the `version` and the text (without `approvals`) it was
   cast on. `version` is a whole number of 1 or more, missing counts as 1.
 - A state has the properties `dot`, `active`, `provisional`, `sealed` and
@@ -351,9 +352,11 @@ change, whether typed, from a checkbox or from the frontmatter form,
   the default workflow **modify**): the change moves to the new draft, and this
   page gets the text kept in memory back. If the transition is refused the
   change is put back;
-- **Open the draft**, when such a transition is blocked because a draft of the
-  decision exists (`noOpenDraft`): the page gets its text back and the draft
-  opens; the change is not kept, make it in the draft;
+- what the failing conditions of such blocked transitions **offer** (each page
+  once), when there is no transition to move the change with: in the default
+  workflow **Open the draft** (`noOpenDraft`, a draft of the decision exists);
+  a condition of your own can offer something too. The page gets its text back
+  and the offered page opens; the change is not kept, make it there;
 - **Discard** (also Escape): the text kept in memory is put back.
 
 A page in `proposed` or in an archive state has no manual transition to a state

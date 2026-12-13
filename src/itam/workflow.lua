@@ -1495,14 +1495,51 @@ local function attempt(run, transition)
 end
 
 -----------------------------------------------------------------------
+-- ITAM.genericQuestion(transitionName, page)
+--
+-- The question of a transition that has none of its own:
+-- `<transition> "<page>"?` (also the label of the confirmation picker)
+-----------------------------------------------------------------------
+function ITAM.genericQuestion(transitionName, page)
+	return transitionName .. " \"" .. shortOf(page) .. "\"?"
+end
+
+-----------------------------------------------------------------------
+-- questionOf(ctx, transition)
+--
+-- What the person is asked before a manual transition whose conditions
+-- hold (`confirm`): true is the generic question, a string the question,
+-- a function its result (one that fails asks the generic question). A
+-- destructive transition always asks: without a question of its own (no
+-- `confirm`, a function returning nil) it is the generic one.
+--
+-- Returns: the question, or nil for no question
+-----------------------------------------------------------------------
+local function questionOf(ctx, transition)
+	local destructive = transition.destructive == true
+	local confirm = transition.confirm
+	local generic = ITAM.genericQuestion(transition.name, ctx.page)
+	if not confirm then return destructive and generic or nil end
+	if confirm == true then return generic end
+	if type(confirm) == "string" then return confirm end
+	ctx.refresh()
+	local called, question = pcall(confirm, ctx)
+	if not called then return generic end
+	if type(question) == "string" and question ~= "" then return question end
+	return destructive and generic or nil
+end
+
+-----------------------------------------------------------------------
 -- ITAM.available(name)
 --
 -- The manual transitions from the state of a page, for the bar and the
--- commands: a list of { name, to, ok, reason, hidden, offer }; `ok` false
--- with the reason of the first condition that does not hold. All
--- conditions are evaluated: `hidden` when a failing one is about the
--- person (see ITAM.cond), `offer` { name, page } what a failing one
--- offers instead. Nothing is written.
+-- commands: a list of { name, to, ok, reason, hidden, offer, destructive,
+-- question }; `ok` false with the reason of the first condition that does
+-- not hold. All conditions are evaluated: `hidden` when a failing one is
+-- about the person (see ITAM.cond), `offer` { name, page } what a failing
+-- one offers instead. An `ok` entry carries `question`, what is asked
+-- before it runs (nil for none; see questionOf), so the conditions are
+-- evaluated once per click. Nothing is written.
 -----------------------------------------------------------------------
 function ITAM.available(name, opts)
 	opts = opts or {}
@@ -1517,52 +1554,11 @@ function ITAM.available(name, opts)
 			local ctx = makeCtx(run, t)
 			local result = evaluate(ctx, t.when)
 			table.insert(list, { name = t.name, to = t.to, ok = result.ok, reason = result.reason,
-				hidden = result.hidden, offer = result.offer, destructive = t.destructive == true })
+				hidden = result.hidden, offer = result.offer, destructive = t.destructive == true,
+				question = result.ok and questionOf(ctx, t) or nil })
 		end
 	end
 	return list
-end
-
------------------------------------------------------------------------
--- ITAM.confirmation(name, transitionName, opts)
---
--- What the person is asked before a manual transition (`confirm`), for
--- the bar and the commands. The conditions come first: a transition that
--- would be refused returns its reason and no question. Writes nothing.
--- A `confirm` function that fails asks the generic question. A
--- destructive transition always asks: without a question of its own (no
--- `confirm`, a function returning nil) it is the generic one.
---
--- Returns: question, reason, destructive; the question is nil for no
--- question, destructive is true for a destructive transition, the reason is set when a condition does not hold (or there is no such
--- transition)
------------------------------------------------------------------------
-function ITAM.confirmation(name, transitionName, opts)
-	opts = opts or {}
-	if not active then return nil, "no workflow is in use" end
-	local text = readText(name)
-	if not text then return nil, "the page " .. tostring(name) .. " does not exist" end
-	local state = parseFrontmatter(text).status
-	local transition = nil
-	for _, t in ipairs(active.transitions) do
-		if transition == nil and not t.auto and t.name == transitionName and t.from == state then transition = t end
-	end
-	if not transition then return nil, transitionName .. " is not available in state " .. tostring(state) end
-	local run = { page0 = name, page = name, startText = text, me = opts.me or identity.own(), opts = {}, entered = {} }
-	local ctx = makeCtx(run, transition)
-	local ok, reason = holds(ctx, transition.when)
-	if not ok then return nil, reason end
-	local destructive = transition.destructive == true
-	local confirm = transition.confirm
-	local generic = transitionName .. " \"" .. shortOf(name) .. "\"?"
-	if not confirm then return (destructive and generic or nil), nil, destructive end
-	if confirm == true then return generic, nil, destructive end
-	if type(confirm) == "string" then return confirm, nil, destructive end
-	ctx.refresh()
-	local called, question = pcall(confirm, ctx)
-	if not called then return generic, nil, destructive end
-	if type(question) == "string" and question ~= "" then return question, nil, destructive end
-	return (destructive and generic or nil), nil, destructive
 end
 
 -----------------------------------------------------------------------
@@ -1798,19 +1794,6 @@ function ITAM.progress(name)
 				end
 			end
 		end
-	end
-	return nil
-end
-
------------------------------------------------------------------------
--- ITAM.openDraft(name)
---
--- The name of a page of the same decision that is not in force (an open
--- draft of a decision in force), nil when there is none
------------------------------------------------------------------------
-function ITAM.openDraft(name)
-	for _, sibling in ipairs(siblings({ original = name, page = name })) do
-		if not stateOf(sibling.state).inForce then return sibling.name end
 	end
 	return nil
 end

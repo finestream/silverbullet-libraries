@@ -747,7 +747,7 @@ local function variant(confirm)
 	check(#ITAM.useWorkflow(wf).errors == 0, "variant is valid")
 	put("Decision/Drafts/Cf", "---\ntags: dr\nstatus: a\n---\nBody\n")
 	asked, question, answer = 0, nil, false
-	local q = ITAM.confirmation("Decision/Drafts/Cf", "go")
+	local q = ITAM.available("Decision/Drafts/Cf")[1].question
 	ITAM.bar.invoke("Decision/Drafts/Cf", "go")
 	wipe("Decision/Drafts/Cf")
 	return q
@@ -867,12 +867,31 @@ e = plain({ function(ctx) return false, "Do X first.", { offer = { name = "Open 
 check(e and not e.ok and not e.hidden, "a custom offer is blocked, not hidden")
 eq(e and e.offer and e.offer.name, "Open X", "the custom offer")
 eq(e and e.offer and e.offer.page, "X", "the custom offer page")
+-- the first-change question shows the offer of a custom condition (twice the same page: once)
+local offering = function(ctx) return false, "Do X first.", { offer = { name = "Open X", page = "X" } } end
+local ofwf = { states = { a = { sealed = true }, b = {} }, transitions = {
+	{ name = "change", from = "a", to = "b", when = { offering } },
+	{ name = "change2", from = "a", to = "b", when = { offering } },
+} }
+check(#ITAM.useWorkflow(ofwf).errors == 0, "offer workflow is valid")
+put("Decision/Drafts/Pk", "---\ntags: dr\nstatus: a\n---\nBody\n")
+local choiceNames, choiceKinds, choicePage = {}, {}, nil
+for _, c in ipairs(ITAM.bar.choices("Decision/Drafts/Pk")) do
+	table.insert(choiceNames, c.name)
+	table.insert(choiceKinds, c.kind)
+	if c.kind == "offer" then choicePage = c.page end
+end
+wipe("Decision/Drafts/Pk")
+eq(table.concat(choiceNames, ","), "Open X,Discard", "the question shows the custom offer once, then Discard")
+eq(table.concat(choiceKinds, ","), "offer,discard", "the offer is of kind offer")
+eq(choicePage, "X", "the offer names its page")
 -- destructive: always asks, the marks, the check, the bar style, escaping
 local function dvariant(confirm)
 	local wf = { states = { a = {}, b = {} }, transitions = { { name = "go", from = "a", to = "b", destructive = true, confirm = confirm } } }
 	check(#ITAM.useWorkflow(wf).errors == 0, "destructive variant is valid")
 	put("Decision/Drafts/Pk", "---\ntags: dr\nstatus: a\n---\nBody\n")
-	local q, refusal, d = ITAM.confirmation("Decision/Drafts/Pk", "go")
+	local entry = ITAM.available("Decision/Drafts/Pk")[1]
+	local q, d = entry.question, entry.destructive
 	local html = ITAM.bar.render("Decision/Drafts/Pk").outerHTML
 	wipe("Decision/Drafts/Pk")
 	return q, d, html
