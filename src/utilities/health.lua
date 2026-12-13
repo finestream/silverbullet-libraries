@@ -68,10 +68,9 @@ end
 -- markers keeps only its name in the index, so finding it means reading
 -- every page that is not excluded (a page that cannot be read, because
 -- its file is gone while the index still lists it, is skipped). That is
--- done only when the
--- `conflictMarkers` setting is on: a render of the health table then
--- loads no page text by default, so an agent that may not read a folder
--- can still render a page that shows it.
+-- done only when the `conflictMarkers` setting is on: a render of the
+-- health table then loads no page text by default, so an agent that may
+-- not read a folder can still render a page that shows it.
 --
 -- Returns:
 --   Rows { page, kind }.
@@ -86,7 +85,7 @@ function utilities.conflicts()
 			elseif markers then
 				-- a page the index lists but whose file is gone (or unreadable) is skipped
 				local ok, text = pcall(space.readPage, p.name)
-				if ok and utilities.hasConflictMarkers(text) then
+				if ok and text and utilities.hasConflictMarkers(text) then
 					table.insert(rows, { utilities.link(p.name), "conflict markers" })
 				end
 			end

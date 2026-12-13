@@ -75,7 +75,9 @@ so this check cannot see such a page.
   `>>>>>>>`. SilverBullet indexes only the name of a page with conflict
   markers, so the text has to be read. That is why it is off by default: with
   it off the health table reads no page text, and a user who may not read
-  every page (an agent, say) can still render a page that shows the table.
+  every page (an agent, say) can still render a page that shows the table. A
+  page that cannot be read (its file is gone while the index still lists it)
+  is skipped.
 * *Status without a schema*: pages with a `status` in their frontmatter and
   no tag whose definition (`tag.define`) has a schema with a `status`
   property. The tags are read from the definitions, not listed here: with the
