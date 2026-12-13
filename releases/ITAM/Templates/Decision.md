@@ -6,7 +6,7 @@ suggestedName: "${ITAM.pagePrefix()}Decision/"
 confirmName: true
 frontmatter: |
   tags: dr
-  id:  # the next free number
+  id: ${ITAM.drNextId()}  # the next free number
   ${ITAM.statusLine("dr")}
   area:  # one value or a list [a, b]: ${ITAM.hint("areas")}
   date: "${date.today()}"

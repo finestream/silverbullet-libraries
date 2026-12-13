@@ -1,6 +1,6 @@
 ---
 author: finestream
-description: "Space-wide views for a SilverBullet space: a tag cloud and a health table of what needs attention."
+description: "Space-wide views for a SilverBullet space: a health table of what needs attention."
 pageDecoration.prefix: "🧰 "
 name: "Library/Finestream/Utilities"
 tags: meta/library
@@ -11,36 +11,38 @@ tags: meta/library
 
 # Utilities
 
-Space-wide helpers that belong to no other library: a tag cloud, a health
+Space-wide helpers that belong to no other library: a health
 table that counts what needs attention in a space, with a detail page per
 check, and a comment that starts with the date, the time and its author. Change proposals are not part of it: the Proposals library of the
 [SilverBullet MCP server](https://github.com/finestream/silverbullet-mcp-server)
 lists, reviews and applies them (`${proposals.list()}`).
 
 Nothing is stored: every view is computed from the index and the pages when it
-is shown. Pages call `utilities.tagCloud()` and `utilities.health()` only, so a
-space that restricts what pages may call needs just these two entries on its
-allowlist.
+is shown. Pages call `utilities.health()` only, so a space that restricts what
+pages may call needs just this entry on its allowlist.
+
+**Tag cloud and aspiring pages are gone.** SilverBullet 3.0's Workbench shows
+popular tags (*Overview*) and broken links (*Maintenance*). Remove
+`${utilities.tagCloud()}` from your pages, `utilities.tagCloud` from the
+allowlist, and any `[[health:aspiring]]` link. On SilverBullet 2.x there is no
+replacement. The configuration has no key for either, so nothing to drop there.
 
 **Upgrading from 0.x:** `utilities.proposals()`, `utilities.review()` and the
 virtual page `proposal:<name>` are gone. Replace `${utilities.proposals()}` on
 your pages with `${proposals.list()}`, and drop `utilities.proposals` and
 `utilities.review` from the allowlist. Links `[[proposal:<name>]]` no longer
-resolve (they show up as aspiring pages): make them `[[review:<name>]]`. The
+resolve (they show up as broken links): make them `[[review:<name>]]`. The
 *Open proposals* row reads the index, so after a click in a review it lags
 until the index has caught up.
 
 ## Features
 
-* *Tag cloud* every tag of the space once, alphabetically, as links to its tag
-  page.
 * *Health table* one row per check with its count and a link to its detail:
   * *MCP scan: findings* and *files that are not pages*: the counts from the
     report page of the [SilverBullet MCP server](https://github.com/finestream/silverbullet-mcp-server)'s
     scan, and whether it blocks rendering;
   * *Conflicts*: `.conflicted` copies and, if `conflictMarkers` is on, pages
     with conflict markers;
-  * *Aspiring pages*: links to pages that do not exist;
   * *Invalid frontmatter*: formal pages whose frontmatter fails validation;
   * *Status without a schema*: pages with a `status` that no schema checks;
   * *Capitalised Status*: pages whose frontmatter says `Status` instead of
@@ -83,7 +85,9 @@ so this check cannot see such a page.
   `>>>>>>>`. SilverBullet indexes only the name of a page with conflict
   markers, so the text has to be read. That is why it is off by default: with
   it off the health table reads no page text, and a user who may not read
-  every page (an agent, say) can still render a page that shows the table.
+  every page (an agent, say) can still render a page that shows the table. A
+  page that cannot be read (its file is gone while the index still lists it)
+  is skipped.
 * *Status without a schema*: pages with a `status` in their frontmatter and
   no tag whose definition (`tag.define`) has a schema with a `status`
   property. The tags are read from the definitions, not listed here: with the
@@ -126,7 +130,7 @@ for review*, which needs `proposedPrefix`. *Open proposals* is on by default
 and off with `proposals = false`; it also stays hidden while
 `proposals.proposalPrefix` is set to `""`. Its count does not need the
 Proposals library, but its `review:` links do. To change the defaults, add the
-following section to your `CONFIG` page in a space-lua block:
+following section to your configuration page (`Library/Config`; `CONFIG` on SilverBullet 2) in a space-lua block:
 
 ```lua
 config.set {
@@ -141,25 +145,9 @@ config.set {
 }
 ```
 
-`exclude` applies to the tag cloud (tags that occur only on excluded pages),
-to the pages that link to aspiring pages, and to every other check.
+`exclude` applies to every check.
 
 ## Usage
-
-### Tag cloud
-
-```
-${utilities.tagCloud()}
-```
-
-Tags starting with `meta` are left out, as are tag names that hold a
-character that could break the link (`[ ] | { } $ < >` or a backtick) or
-that starts like a URL scheme (`name:`).
-
-The cloud is a block with the CSS class `utilities-tag-cloud`; its look is the
-style block below, which a `space-style` block of your own can override. The
-links are spaced out, because SilverBullet draws a wiki link with a padding
-and the same negative margin, so that links separated only by a space touch.
 
 ### Health
 
@@ -168,7 +156,7 @@ ${utilities.health()}
 ```
 
 The *Detail* column links to the check's detail page, for example
-`[[health:aspiring]]`; the MCP rows link to the report page.
+`[[health:conflicts]]`; the MCP rows link to the report page.
 
 ### Remark
 
@@ -200,30 +188,14 @@ command takes no key binding. Pages call no function of the library for this, on
 `os.date`, so a space that restricts what pages may call needs no new entry on its
 allowlist.
 
-## Style
-
-```space-style
-/* The tag cloud: wiki links in a row, spaced out. SilverBullet gives a
-   wiki link a padding and the same negative margin, so that a space
-   between two links is all the distance there is. Its rule is
-   `#sb-main .cm-editor .sb-lua-directive-block a.wiki-link`; this one
-   names the widget's own class as well, so it wins. */
-#sb-main .cm-editor .sb-lua-directive-block.utilities-tag-cloud a.wiki-link {
-  display: inline-block;
-  margin: 0 0.6em 0.5em 0;
-  padding: 0.1em 0.5em;
-}
-```
-
 ## Code
 
 ```space-lua
 -----------------------------------------------------------------------
 -- Package utilities
 --
--- Space-wide views that belong to no other library: the tag cloud and
--- the health table (health.lua). Pages call utilities.tagCloud() and
--- utilities.health() only.
+-- Space-wide views that belong to no other library: the health table
+-- (health.lua). Pages call utilities.health() only.
 --
 -- Everything is computed from the index when a page is shown; nothing
 -- is stored. Text that comes from the space (page names, tag names,
@@ -236,7 +208,7 @@ utilities = utilities or {}
 -----------------------------------------------------------------------
 -- utilities.defaults
 --
--- Fallback values for the "utilities" section of the CONFIG page.
+-- Fallback values for the "utilities" section of the configuration page.
 -- proposedPrefix has no default: the check it drives is shown only
 -- once a folder is configured.
 -----------------------------------------------------------------------
@@ -252,7 +224,7 @@ utilities.defaults = {
 -----------------------------------------------------------------------
 -- utilities.config()
 --
--- Reads the "utilities" section of the CONFIG page.
+-- Reads the "utilities" section of the configuration page.
 --
 -- Returns:
 --   Table with the configured values, and the defaults for every key
@@ -386,45 +358,6 @@ function utilities.day(value)
 end
 
 -----------------------------------------------------------------------
--- utilities.tagCloud()
---
--- Every tag of the space once, alphabetically, as tag links
--- ([[tag:x|#x]]), for use on a page: ${utilities.tagCloud()}.
---
--- Left out: tags starting with "meta", tags that occur only on pages
--- matching the `exclude` prefixes, and tags whose name could break the
--- link (utilities.safeName).
---
--- The links are markdown in a block widget with the CSS class
--- utilities-tag-cloud. SilverBullet draws a wiki link with a padding
--- and the same negative margin, so links separated by a space touch;
--- the library's space-style block spaces them out through that class,
--- and a space-style block of the space can override it.
---
--- Returns:
---   A block widget with the links ("" when there is no tag).
------------------------------------------------------------------------
-function utilities.tagCloud()
-	local seen, out = {}, {}
-	local tags = query[[from t = index.tag "tag" order by t.name]]
-	for _, t in ipairs(tags) do
-		if not seen[t.name]
-			and not string.startsWith(t.name, "meta")
-			and not utilities.excluded(t.page)
-			and utilities.safeName(t.name) then
-			seen[t.name] = true
-			table.insert(out, "[[tag:" .. t.name .. "|#" .. t.name .. "]]")
-		end
-	end
-	if #out == 0 then return "" end
-	return widget.new {
-		markdown = table.concat(out, " "),
-		display = "block",
-		cssClasses = { "utilities-tag-cloud" }
-	}
-end
-
------------------------------------------------------------------------
 -- Package utilities (health)
 --
 -- The health table of the space: ${utilities.health()} shows one row
@@ -491,10 +424,11 @@ end
 -- (written by older versions of SilverBullet, and by 2.12 for files it
 -- cannot merge), and pages holding conflict markers. A page with
 -- markers keeps only its name in the index, so finding it means reading
--- every page that is not excluded. That is done only when the
--- `conflictMarkers` setting is on: a render of the health table then
--- loads no page text by default, so an agent that may not read a folder
--- can still render a page that shows it.
+-- every page that is not excluded (a page that cannot be read, because
+-- its file is gone while the index still lists it, is skipped). That is
+-- done only when the `conflictMarkers` setting is on: a render of the
+-- health table then loads no page text by default, so an agent that may
+-- not read a folder can still render a page that shows it.
 --
 -- Returns:
 --   Rows { page, kind }.
@@ -506,8 +440,12 @@ function utilities.conflicts()
 		if not utilities.excluded(p.name) then
 			if string.find(p.name, ".conflicted", 1, true) then
 				table.insert(rows, { utilities.link(p.name), "copy" })
-			elseif markers and utilities.hasConflictMarkers(space.readPage(p.name)) then
-				table.insert(rows, { utilities.link(p.name), "conflict markers" })
+			elseif markers then
+				-- a page the index lists but whose file is gone (or unreadable) is skipped
+				local ok, text = pcall(space.readPage, p.name)
+				if ok and text and utilities.hasConflictMarkers(text) then
+					table.insert(rows, { utilities.link(p.name), "conflict markers" })
+				end
 			end
 		end
 	end
@@ -515,37 +453,6 @@ function utilities.conflicts()
 		if not utilities.excluded(d.name) and string.find(d.name, ".conflicted", 1, true) then
 			table.insert(rows, { utilities.code(d.name), "copy" })
 		end
-	end
-	return rows
-end
-
------------------------------------------------------------------------
--- utilities.aspiring()
---
--- Links to pages that do not exist, from pages that are not excluded.
---
--- Returns:
---   Rows { missing page, linked from }, one per missing page.
------------------------------------------------------------------------
-function utilities.aspiring()
-	local from, names = {}, {}
-	for _, a in ipairs(query[[from a = index.aspiringPages() order by a.name]]) do
-		if not utilities.excluded(a.page) then
-			if not from[a.name] then
-				from[a.name] = {}
-				table.insert(names, a.name)
-			end
-			from[a.name][a.page] = true
-		end
-	end
-	local rows = {}
-	for _, name in ipairs(names) do
-		local pages = {}
-		for page in pairs(from[name]) do table.insert(pages, page) end
-		table.sort(pages)
-		local links = {}
-		for _, page in ipairs(pages) do table.insert(links, utilities.link(page)) end
-		table.insert(rows, { utilities.link(name), table.concat(links, ", ") })
 	end
 	return rows
 end
@@ -871,7 +778,6 @@ end
 utilities.checks = {
 	{ title = "MCP scan: findings", report = "findings" },
 	{ title = "Conflicts", detail = "conflicts", columns = { "Page", "Kind" }, rows = utilities.conflicts },
-	{ title = "Aspiring pages", detail = "aspiring", columns = { "Missing page", "Linked from" }, rows = utilities.aspiring },
 	{ title = "Invalid frontmatter", detail = "frontmatter", columns = { "Page", "Tag", "Error" }, rows = utilities.invalidFrontmatter },
 	{ title = "Status without a schema", detail = "status", columns = { "Page", "status", "Tags" }, rows = utilities.statusWithoutSchema },
 	{ title = "Capitalised Status", detail = "status", columns = { "Page", "Status" }, rows = utilities.capitalisedStatus },
@@ -945,7 +851,7 @@ end
 -----------------------------------------------------------------------
 -- Virtual page: the detail of a health check
 --
--- Pattern: health:<detail>, e.g. health:aspiring
+-- Pattern: health:<detail>, e.g. health:conflicts
 -----------------------------------------------------------------------
 virtualPage.define {
 	pattern = "health:(.+)",
