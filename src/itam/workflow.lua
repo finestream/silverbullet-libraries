@@ -1358,15 +1358,16 @@ end
 -- that changed between the read and the first write makes the run
 -- start once more on the new text, then give up.
 --
--- Returns: true and the names of the transitions that ran, or false
--- and the reason
+-- Returns: true, the names of the transitions that ran and the name of
+-- the page the run ended on (nil when the page left the lifecycle), or
+-- false and the reason
 -----------------------------------------------------------------------
 function ITAM.run(name, transitionName, opts)
 	if not active then return false, "no workflow is in use" end
 	opts = opts or {}
 	if ITAM.running then return false, "another run is going" end
 	ITAM.running = true
-	local result, detail
+	local result, detail, finalPage
 	for round = 1, 2 do
 		local text = readText(name)
 		if not text then
@@ -1392,14 +1393,125 @@ function ITAM.run(name, transitionName, opts)
 			break
 		end
 		result, detail = pcalled, reason
-		if result == "ok" then detail = run.steps end
+		if result == "ok" then detail, finalPage = run.steps, run.page end
 		if result ~= "changed" then break end
 	end
 	ITAM.running = false
-	if result == "ok" then return true, detail end
+	if result == "ok" then
+		-- the editor keeps the text of the open page it compares changes with (bar.lua)
+		if ITAM.onRun then pcall(ITAM.onRun, name, finalPage) end
+		return true, detail, finalPage
+	end
 	if result == "changed" then return false, "the page changed while the transition ran; try again" end
 	return false, detail
 end
+
+-----------------------------------------------------------------------
+-- What the editor (bar.lua) needs to know about the conditions
+--
+-- The factories of the conditions that name a role remember it, so that
+-- the bar can show the people of a role and how many of them have voted
+-- without naming a role itself. A list of { function, info }, searched
+-- with ==.
+-----------------------------------------------------------------------
+ITAM.condInfo = {}
+
+local function infoOf(fn)
+	for _, entry in ipairs(ITAM.condInfo) do
+		if entry[1] == fn then return entry[2] end
+	end
+	return nil
+end
+
+local function describe(name, makeInfo)
+	local make = ITAM.cond[name]
+	ITAM.cond[name] = function(...)
+		local fn = make(...)
+		table.insert(ITAM.condInfo, { fn, makeInfo(...) })
+		return fn
+	end
+end
+describe("isIn", function(role) return { role = role } end)
+describe("isOwnerOr", function(role) return { role = role } end)
+describe("hasRole", function(role) return { role = role } end)
+describe("allVoted", function(role) return { role = role or "deciders", votes = true } end)
+describe("quorum", function(kind, role) return { role = role or "deciders", votes = true, vote = kind } end)
+describe("majority", function(kind, role) return { role = role or "deciders", votes = true, vote = kind } end)
+
+-----------------------------------------------------------------------
+-- ITAM.rolesOf()
+--
+-- The roles the conditions of the workflow name, in order of first use
+-----------------------------------------------------------------------
+function ITAM.rolesOf()
+	local roles = {}
+	if not active then return roles end
+	for _, t in ipairs(active.transitions) do
+		for _, condition in ipairs(t.when or {}) do
+			local info = infoOf(condition)
+			if info and info.role and not contains(roles, info.role) then table.insert(roles, info.role) end
+		end
+	end
+	return roles
+end
+
+-----------------------------------------------------------------------
+-- ITAM.progress(name)
+--
+-- The votes so far on a page: the first automatic transition from its
+-- state with a condition that counts votes (quorum, majority, allVoted)
+-- says the role; the people of that role who have a vote on this
+-- version and text are counted.
+--
+-- Returns: { role, vote, done, of, text = "2 of 3" }, or nil
+-----------------------------------------------------------------------
+function ITAM.progress(name)
+	if not active then return nil end
+	local text = readText(name)
+	if not text then return nil end
+	local fm = parseFrontmatter(text)
+	for _, t in ipairs(active.transitions) do
+		if t.auto and t.from == fm.status then
+			for _, condition in ipairs(t.when or {}) do
+				local info = infoOf(condition)
+				if info and info.votes then
+					local people, votes, done = identities(fm[info.role]), validVotes(fm, text), 0
+					for _, person in ipairs(people) do
+						if votedBy(votes, person) then done = done + 1 end
+					end
+					return { role = info.role, vote = info.vote, done = done, of = #people, text = done .. " of " .. #people }
+				end
+			end
+		end
+	end
+	return nil
+end
+
+-----------------------------------------------------------------------
+-- ITAM.openDraft(name)
+--
+-- The name of a page of the same decision that is not in force (an open
+-- draft of a decision in force), nil when there is none
+-----------------------------------------------------------------------
+function ITAM.openDraft(name)
+	for _, sibling in ipairs(siblings({ original = name, page = name })) do
+		if not stateOf(sibling.state).inForce then return sibling.name end
+	end
+	return nil
+end
+
+-----------------------------------------------------------------------
+-- ITAM.io
+--
+-- The page helpers of the engine, for bar.lua: read (the open page from
+-- the editor), write (a targeted edit of the open page), the open page,
+-- the hash a seal holds, the frontmatter of a text and the properties
+-- of a state
+-----------------------------------------------------------------------
+ITAM.io = {
+	read = readText, write = writeText, open = openPage, sha = sha, normalise = normalise,
+	frontmatter = parseFrontmatter, state = stateOf,
+}
 
 -----------------------------------------------------------------------
 -- ITAM.workflows.default

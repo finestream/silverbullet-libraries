@@ -596,6 +596,171 @@ clean("Eta")
 ITAM.config = real
 '
 
+case_ "bar: state, seal, roles, votes so far and the buttons with their reasons" '
+clean("Qd")
+local name = "Decision/Drafts/Qd"
+put(name, draftText("@" .. ME .. " @bob"))
+local m = ITAM.bar.model(name)
+eq(m.state, "draft", "draft")
+eq(m.seal, "unsealed", "a draft is not sealed")
+eq(m.version, 1, "version")
+local submit = nil
+for _, b in ipairs(m.buttons) do if b.name == "submit" then submit = b end end
+check(submit and submit.ok, "submit is offered")
+eq(ITAM.bar.model("Decision/Drafts/NoSuchPage"), nil, "no model for a missing page")
+local ok, why = run(name, "submit")
+check(ok, "submit: " .. tostring(why))
+m = ITAM.bar.model(name)
+eq(m.state, "proposed", "proposed")
+eq(m.seal, "sealed", "sealed")
+eq(m.progress and m.progress.text, "0 of 2", "no vote yet")
+eq(m.roles[1] and m.roles[1].role, "deciders", "the role comes from the workflow")
+eq(m.roles[1] and #m.roles[1].people, 2, "the deciders resolved")
+ok, why = run(name, "approve")
+check(ok, "approve: " .. tostring(why))
+m = ITAM.bar.model(name)
+eq(m.progress.text, "1 of 2", "one vote")
+local approve = nil
+for _, b in ipairs(m.buttons) do if b.name == "approve" then approve = b end end
+check(approve and not approve.ok and string.find(approve.reason or "", "voted", 1, true), "approve is disabled with its reason")
+local html = ITAM.bar.render(name).outerHTML
+check(string.find(html, "1 of 2 voted", 1, true), "the bar shows the votes: " .. html)
+check(string.find(html, "disabled", 1, true), "a refused transition is a disabled button")
+check(not string.find(ITAM.bar.render("Decision/Drafts/NoSuchPage").outerHTML, "button", 1, true), "an empty bar for another page")
+clean("Qd")
+'
+
+case_ "question: Discard restores the text sealed after a vote; bar runs and reloads do not ask" '
+ITAM.bar.quiet = true
+local ask0 = ITAM.bar.ask
+local asked, offered = 0, nil
+ITAM.bar.ask = function(options)
+	asked = asked + 1
+	offered = {}
+	for _, o in ipairs(options) do table.insert(offered, o.name) end
+	return { name = "Discard" }
+end
+local function open(name)
+	editor.navigate(name)
+	for _ = 1, 40 do
+		if editor.getCurrentPage() == name then break end
+		sleep(250)
+	end
+	sleep(500)
+end
+clean("Qa")
+clean("Qb")
+local name = "Decision/Drafts/Qa"
+put(name, draftText("@" .. ME .. " @bob"))
+local ok, why = run(name, "submit")
+check(ok, "submit: " .. tostring(why))
+open(name)
+ITAM.bar.load(name)
+local kept = ITAM.bar.kept()
+check(kept and kept.verified, "the sealed text is kept in memory")
+-- a vote through the open page
+ok, why = run(name, "approve")
+check(ok, "approve: " .. tostring(why))
+local sealed = editor.getText()
+eq(ITAM.bar.kept().text, sealed, "the text in memory is the text sealed after the vote")
+check(string.find(sealed, "approvals", 1, true), "the vote is in the open page")
+editor.replaceRange(#sealed, #sealed, "TYPED")
+check(ITAM.bar.needsQuestion(name, editor.getText()), "a change asks")
+ITAM.bar.modified()
+eq(asked, 1, "the question was asked once")
+eq(table.concat(offered or {}, ","), "Discard", "a page in approval gets Discard only")
+eq(editor.getText(), sealed, "Discard puts back the text as sealed after the vote")
+eq(ITAM.sealState(name), "sealed", "sealed again")
+-- SilverBullet reloads the page with a text that has been sealed elsewhere: no question
+local reloaded = sealed .. "ELSEWHERE"
+editor.replaceRange(#sealed, #sealed, "ELSEWHERE")
+ITAM.seal(name)
+ITAM.bar.modified()
+eq(asked, 1, "a reloaded sealed text does not ask")
+eq(ITAM.bar.kept().text, editor.getText(), "and becomes the text in memory")
+-- a transition from the bar does not ask
+local other = "Decision/Drafts/Qb"
+put(other, draftText("@" .. ME .. " @bob"))
+ok, why = run(other, "submit")
+check(ok, "submit Qb: " .. tostring(why))
+open(other)
+ITAM.bar.load(other)
+ok, why = ITAM.bar.invoke(other, "approve")
+check(ok, "approve from the bar: " .. tostring(why))
+ITAM.bar.modified()
+eq(asked, 1, "a transition from the bar does not ask")
+eq(ITAM.bar.kept().text, editor.getText(), "the text in memory follows the run")
+ITAM.bar.ask = ask0
+ITAM.bar.quiet = false
+clean("Qa")
+clean("Qb")
+'
+
+case_ "question: Open the draft, and Modify moves the change to the draft" '
+ITAM.bar.quiet = true
+local went = nil
+local go0 = ITAM.bar.go
+ITAM.bar.go = function(page) went = page end
+local function open(name)
+	editor.navigate(name)
+	for _ = 1, 40 do
+		if editor.getCurrentPage() == name then break end
+		sleep(250)
+	end
+	sleep(500)
+end
+clean("Qc")
+local name = "Decision/Approved/Qc"
+local base = "---\ntags: dr\nstatus: accepted\nversion: 3\nowner: \"@" .. ME .. "\"\ndeciders: \"@" .. ME .. "\"\n---\n# Title\n\nBody\n"
+put(name, base)
+ITAM.seal(name)
+local asDraft = string.gsub(base, "accepted", "draft")
+local asNext = string.gsub(asDraft, "version: 3", "version: 4")
+put("Decision/Drafts/Qc", asNext)
+open(name)
+ITAM.bar.load(name)
+check(ITAM.bar.kept() and ITAM.bar.kept().verified, "kept")
+local text = editor.getText()
+editor.replaceRange(#text, #text, "CHANGE\n")
+local list = ITAM.bar.choices(name)
+local names = {}
+for _, c in ipairs(list) do table.insert(names, c.name) end
+eq(table.concat(names, ","), "Open the draft,Discard", "a draft blocks modify: Open the draft next to Discard")
+local ok, why = ITAM.bar.choose(name, list[1])
+check(ok, "open the draft: " .. tostring(why))
+eq(went, "Decision/Drafts/Qc", "the draft is opened")
+eq(editor.getText(), base, "the page has its sealed text back")
+-- without the draft, Modify is offered and takes the change along
+wipe("Decision/Drafts/Qc")
+went = nil
+text = editor.getText()
+local at = string.find(text, "status: accepted", 1, true) - 1
+editor.replaceRange(at, at, "note: hello\n")
+text = editor.getText()
+editor.replaceRange(#text, #text, "CHANGE\n")
+list = ITAM.bar.choices(name)
+names = {}
+for _, c in ipairs(list) do table.insert(names, c.name) end
+eq(table.concat(names, ","), "modify,Discard", "modify and Discard")
+ok, why = ITAM.bar.choose(name, list[1])
+check(ok, "modify: " .. tostring(why))
+eq(went, "Decision/Drafts/Qc", "the new draft is opened")
+local draft = get("Decision/Drafts/Qc")
+check(draft ~= nil, "the draft exists")
+if draft then
+	check(string.find(draft, "CHANGE", 1, true), "the change is in the draft")
+	local fm = fmOf("Decision/Drafts/Qc")
+	eq(fm.note, "hello", "the frontmatter change is in the draft")
+	eq(fm.status, "draft", "draft state")
+	eq(fm.version, 4, "new version")
+end
+eq(editor.getText(), base, "the sealed page has its text back")
+eq(ITAM.sealState(name), "sealed", "and is still sealed")
+ITAM.bar.go = go0
+ITAM.bar.quiet = false
+clean("Qc")
+'
+
 case_ "no workflow: the lifecycle is the configured statuses, nothing runs" '
 ITAM.useWorkflow(nil)
 eq(ITAM.workflow(), nil, "none in use")

@@ -69,7 +69,7 @@ imagegallery_LUA := imagegallery.lua
 # the lifecycle before decisions.lua builds the schema from it).
 itam_PAGE := ITAM
 itam_DOCS := itam.md
-itam_LUA := itam.lua workflow.lua backup.lua views.lua decisions.lua
+itam_LUA := itam.lua workflow.lua backup.lua views.lua decisions.lua bar.lua
 itam_FILES := ITAM/Templates/Decision.md ITAM/Templates/Host.md ITAM/Templates/Job.md \
 	ITAM/Templates/Network.md ITAM/Templates/Policy.md ITAM/Templates/Service.md \
 	ITAM/Templates/Storage.md
