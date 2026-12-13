@@ -256,7 +256,7 @@ function Kanboard.updateCache(projectId, kbTask)
 	-- Decide between full rebuild and incremental update.
 	-- Use the project ID so cache pages remain unique even when names collide.
 	local cachePage = config.get("kanboard").sbCachePath .. "/" .. tostring(project.id)
-	local cacheMeta = query [[from index.subPages(config.get("kanboard").sbCachePath) where projectId == projectId]]
+	local cacheMeta = query [[from index.subPages(config.get("kanboard").sbCachePath) where name == cachePage]]
 	if (cacheMeta == nil) or (#cacheMeta == 0) or (kbTask == nil) then
 		Kanboard.rebuildCache(project, cachePage, reference)
 		return
