@@ -139,8 +139,15 @@ function ITAM.drRemoveSeal(name)
 	if ITAM.io.read(name) ~= nil then return false, name .. " exists" end
 	local data = ITAM.io.readSeals()
 	if data.pages[name] == nil then return false, name .. " has no seal" end
-	data.pages[name] = nil
-	data.acks[name] = nil
+	-- rebuilt without the key: assigning nil to a parsed table may leave it
+	local pages, acks = {}, {}
+	for key, value in pairs(data.pages) do
+		if key ~= name then pages[key] = value end
+	end
+	for key, value in pairs(data.acks) do
+		if key ~= name then acks[key] = value end
+	end
+	data.pages, data.acks = pages, acks
 	ITAM.io.writeSeals(data)
 	return true
 end
