@@ -884,7 +884,7 @@ check(string.find(bhtml, "--danger-color", 1, true), "the destructive button has
 eq(dvariant("Sure?"), "Sure?", "destructive with a string: that text")
 eq(dvariant(function(ctx) return nil end), "go \"Pk\"?", "destructive with a function returning nil: the generic question")
 local dspec = ITAM.bar.confirmOptions("Q?", "Decision/Approved/Pk", "go", true)
-eq(string.sub(dspec.label, 1, 4), "⚠ ", "destructive label starts with the warning sign")
+eq(string.sub(dspec.label, 1, 2), "⚠ ", "destructive label starts with the warning sign")
 eq(dspec.options[1].name, "Cancel", "destructive: Cancel first")
 check(dspec.options[1].orderId < dspec.options[2].orderId, "destructive: Cancel has the lower orderId")
 eq(dspec.options[2].hint, "destructive", "destructive chip")
@@ -912,7 +912,7 @@ local rseen = nil
 ITAM.bar.pick = function(s) rseen = s return { name = "Cancel" } end
 local rok = ITAM.bar.invoke(rname, "retire")
 check(not rok and get(rname) ~= nil and yaml.stringify(ITAM.io.readSeals()) == rs, "destructive retire: Cancel writes nothing")
-check(rseen and string.sub(rseen.label, 1, 4) == "⚠ " and rseen.options[2].hint == "destructive", "retire is destructive")
+check(rseen and string.sub(rseen.label, 1, 2) == "⚠ " and rseen.options[2].hint == "destructive", "retire is destructive")
 check(string.find(ITAM.bar.render(rname).outerHTML, "--danger-color", 1, true), "the retire button has the danger colour")
 -- the check
 local function errors(wf) return table.concat(ITAM.checkWorkflow(wf).errors, "|") end
