@@ -192,8 +192,8 @@ function ITAM.setFrontmatter(text, changes, removed)
 		local rendered = {}
 		if value ~= nil then rendered = renderKey(key, value) end
 		if first and #rendered == 1 and first == last then
-			local comment = string.match(lines[first], "^[^:]+:[^#]*(%s+#.*)$")
-			if comment then rendered[1] = rendered[1] .. comment end
+			local from = string.find(lines[first], "%s+#", #key + 2)
+			if from then rendered[1] = rendered[1] .. string.sub(lines[first], from) end
 		end
 		if first then
 			for _ = first, last do table.remove(lines, first) end
@@ -247,7 +247,9 @@ end
 local function readText(name)
 	if name == nil then return nil end
 	if openPage() == name then return editor.getText() end
-	if space.pageExists(name) then return space.readPage(name) end
+	-- not space.pageExists: it lags behind a delete followed by a write
+	local ok, text = pcall(space.readPage, name)
+	if ok and type(text) == "string" then return text end
 	return nil
 end
 
@@ -281,7 +283,7 @@ end
 -- Deletes a page that exists
 -----------------------------------------------------------------------
 local function removePage(name)
-	if space.pageExists(name) then space.deletePage(name) end
+	if readText(name) ~= nil then pcall(space.deletePage, name) end
 end
 
 -----------------------------------------------------------------------
@@ -301,8 +303,9 @@ end
 local function readSeals()
 	local data = {}
 	local name = ITAM.config().dr.seals
-	if space.pageExists(name) then
-		local block = string.match(space.readPage(name), "```yaml\n(.-)\n```")
+	local text = readText(name)
+	if text then
+		local block = string.match(text, "```yaml\n(.-)\n```")
 		if block then
 			local ok, parsed = pcall(yaml.parse, block)
 			if ok and type(parsed) == "table" then data = parsed end
@@ -357,6 +360,34 @@ function ITAM.sealState(name)
 end
 
 -----------------------------------------------------------------------
+-- entriesOf(journal)
+--
+-- The entries of a journal as a fresh Lua list. An empty `entries = {}`
+-- is written as a YAML map and read back as an object, which has no
+-- length and no ipairs, and what was parsed from a list may not be a
+-- Lua table either; so the journal never stores an empty list and is
+-- always read through here.
+-----------------------------------------------------------------------
+local function entriesOf(journal)
+	local list = {}
+	if type(journal) == "table" and type(journal.entries) == "table" then
+		for _, entry in ipairs(journal.entries) do table.insert(list, entry) end
+	end
+	return list
+end
+
+-----------------------------------------------------------------------
+-- addEntry(journal, entry)
+--
+-- Appends an entry to a journal (a table read from the seals page)
+-----------------------------------------------------------------------
+local function addEntry(journal, entry)
+	local list = entriesOf(journal)
+	table.insert(list, entry)
+	journal.entries = list
+end
+
+-----------------------------------------------------------------------
 -- setSeal(run, name, entry)
 --
 -- Sets (or, with nil, removes) the seal of a page; when a run is going
@@ -365,8 +396,8 @@ end
 local function setSeal(run, name, entry)
 	local data = readSeals()
 	if run then
-		data.journal = data.journal or { run = run.id, entries = {} }
-		table.insert(data.journal.entries, { kind = "seal", name = name, existed = data.pages[name] ~= nil, old = data.pages[name] })
+		data.journal = data.journal or { run = run.id }
+		addEntry(data.journal, { kind = "seal", name = name, existed = data.pages[name] ~= nil, old = data.pages[name] })
 	end
 	data.pages[name] = entry
 	writeSeals(data)
@@ -411,7 +442,7 @@ end
 -----------------------------------------------------------------------
 function ITAM.unfinishedJournal()
 	local journal = readSeals().journal
-	if journal and journal.entries and #journal.entries > 0 then return journal end
+	if journal and #entriesOf(journal) > 0 then return journal end
 	return nil
 end
 
@@ -426,8 +457,8 @@ end
 -----------------------------------------------------------------------
 function ITAM.rewind()
 	local journal = readSeals().journal
-	if not journal or not journal.entries then return 0 end
-	local entries = journal.entries
+	if not journal then return 0 end
+	local entries = entriesOf(journal)
 	local seals = {}
 	for i = #entries, 1, -1 do
 		local entry = entries[i]
@@ -1086,7 +1117,7 @@ local function beforeWrite(run)
 	if now == nil or sha(now) ~= run.startHash then error(CHANGED) end
 	run.wrote = true
 	local data = readSeals()
-	data.journal = { run = run.id, entries = {} }
+	data.journal = { run = run.id }
 	writeSeals(data)
 end
 
@@ -1098,7 +1129,7 @@ end
 local function journalPage(run, name)
 	local old = readText(name)
 	local data = readSeals()
-	table.insert(data.journal.entries, { kind = "page", name = name, existed = old ~= nil, old = old })
+	addEntry(data.journal, { kind = "page", name = name, existed = old ~= nil, old = old })
 	writeSeals(data)
 end
 
