@@ -6,7 +6,9 @@ name: Pipeline
 #
 # - both passed: squash-merge, then set every issue the description refers to
 #   with `Refs #n` to the status In review, and move its item on the Project
-#   finestream/3 to Hand-over (with PROJECT_TOKEN, in that step only);
+#   finestream/3 to Hand-over (with PROJECT_TOKEN, in that step only); an issue
+#   referred to with `Refs #n (part)` (one of several pull requests, not the
+#   last) is left as it is;
 # - one failed on a claude/ branch: Claude fixes it on that branch (a round),
 #   which runs both checks again; at most 3 rounds;
 # - otherwise (round 3 failed, Claude changed nothing, not a claude/ branch, the
@@ -238,7 +240,8 @@ jobs:
       - name: Set the issues to In review
         if: steps.merge.outputs.merged == 'true'
         run: |
-          for n in $(grep -oiE '^[[:space:]]*refs:? *#[0-9]+' "$RUNNER_TEMP/body" | grep -oE '[0-9]+' | sort -u); do
+          for n in $(grep -iE '^[[:space:]]*refs:? *#[0-9]+' "$RUNNER_TEMP/body" | grep -viE '^[[:space:]]*refs:? *#[0-9]+ *\(part\)' \
+              | grep -oiE '^[[:space:]]*refs:? *#[0-9]+' | grep -oE '[0-9]+' | sort -u); do
             status=$(gh api -X PATCH "repos/$GH_REPO/issues/$n" -f status="In review" --jq '.status.name // ""' 2>&1) || true
             if [ "$status" = "In review" ]; then echo "#$n: In review"; else echo "::warning::#$n was not set to In review: $status"; fi
           done
@@ -263,7 +266,8 @@ jobs:
           field=$(jq -r '.data.user.projectV2.field.id' <<<"$p")
           option=$(jq -r --arg c "$COLUMN" '.data.user.projectV2.field.options[] | select(.name == $c) | .id' <<<"$p")
           [ -n "$option" ] || { echo "::warning::The Project has no column $COLUMN."; exit 0; }
-          for n in $(grep -oiE '^[[:space:]]*refs:? *#[0-9]+' "$RUNNER_TEMP/body" | grep -oE '[0-9]+' | sort -u); do
+          for n in $(grep -iE '^[[:space:]]*refs:? *#[0-9]+' "$RUNNER_TEMP/body" | grep -viE '^[[:space:]]*refs:? *#[0-9]+ *\(part\)' \
+              | grep -oiE '^[[:space:]]*refs:? *#[0-9]+' | grep -oE '[0-9]+' | sort -u); do
             i=$(gh api graphql -F n="$n" -f o="${GH_REPO%/*}" -f r="${GH_REPO#*/}" -f query='
               query($o: String!, $r: String!, $n: Int!) { repository(owner: $o, name: $r) { issue(number: $n) {
                 id projectItems(first: 50) { nodes { id project { id } } } } } }' 2>&1) \
