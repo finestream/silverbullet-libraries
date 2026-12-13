@@ -867,6 +867,59 @@ e = plain({ function(ctx) return false, "Do X first.", { offer = { name = "Open 
 check(e and not e.ok and not e.hidden, "a custom offer is blocked, not hidden")
 eq(e and e.offer and e.offer.name, "Open X", "the custom offer")
 eq(e and e.offer and e.offer.page, "X", "the custom offer page")
+-- destructive: always asks, the marks, the check, the bar style, escaping
+local function dvariant(confirm)
+	local wf = { states = { a = {}, b = {} }, transitions = { { name = "go", from = "a", to = "b", destructive = true, confirm = confirm } } }
+	check(#ITAM.useWorkflow(wf).errors == 0, "destructive variant is valid")
+	put("Decision/Drafts/Pk", "---\ntags: dr\nstatus: a\n---\nBody\n")
+	local q, refusal, d = ITAM.confirmation("Decision/Drafts/Pk", "go")
+	local html = ITAM.bar.render("Decision/Drafts/Pk").outerHTML
+	wipe("Decision/Drafts/Pk")
+	return q, d, html
+end
+local q, d, bhtml = dvariant(nil)
+eq(q, "go \"Pk\"?", "destructive without confirm: the generic question")
+eq(d, true, "destructive is reported")
+check(string.find(bhtml, "--danger-color", 1, true), "the destructive button has the danger colour")
+eq(dvariant("Sure?"), "Sure?", "destructive with a string: that text")
+eq(dvariant(function(ctx) return nil end), "go \"Pk\"?", "destructive with a function returning nil: the generic question")
+local dspec = ITAM.bar.confirmOptions("Q?", "Decision/Approved/Pk", "go", true)
+eq(string.sub(dspec.label, 1, 4), "⚠ ", "destructive label starts with the warning sign")
+eq(dspec.options[1].name, "Cancel", "destructive: Cancel first")
+check(dspec.options[1].orderId < dspec.options[2].orderId, "destructive: Cancel has the lower orderId")
+eq(dspec.options[2].hint, "destructive", "destructive chip")
+eq(dspec.options[2].cssClass, "sb-in-danger", "destructive class")
+local plainSpec = ITAM.bar.confirmOptions("Q?", "Decision/Approved/Pk", "go")
+check(plainSpec.options[2].hint == nil and plainSpec.options[2].cssClass == nil and string.sub(plainSpec.label, 1, 1) ~= "⚠", "a plain transition has no marks")
+local _, _, phtml = (function()
+	local wf = { states = { a = {}, b = {} }, transitions = { { name = "go", from = "a", to = "b" } } }
+	ITAM.useWorkflow(wf)
+	put("Decision/Drafts/Pk", "---\ntags: dr\nstatus: a\n---\nBody\n")
+	local h = ITAM.bar.render("Decision/Drafts/Pk").outerHTML
+	wipe("Decision/Drafts/Pk")
+	return nil, nil, h
+end)()
+check(string.find(phtml, "go", 1, true) and not string.find(phtml, "--danger-color", 1, true), "a plain button has no danger colour")
+eq(ITAM.bar.confirmOptions("a <b>x</b> & y", "P", "go").help, "a &lt;b&gt;x&lt;/b&gt; &amp; y", "the confirm help text is escaped")
+eq(ITAM.bar.blockedOptions({ name = "go", reason = "open as <b>X</b>" }).help, "open as &lt;b&gt;X&lt;/b&gt;", "the blocked help text is escaped")
+-- Cancel on the default retire: nothing runs
+ITAM.useWorkflow(ITAM.workflows.default)
+local rname = "Decision/Approved/Pk"
+put(rname, "---\ntags: dr\nstatus: accepted\nversion: 1\nowner: \"@" .. ME .. "\"\ndeciders: \"@" .. ME .. "\"\n---\n# Title\n")
+ITAM.seal(rname)
+local rs = yaml.stringify(ITAM.io.readSeals())
+local rseen = nil
+ITAM.bar.pick = function(s) rseen = s return { name = "Cancel" } end
+local rok = ITAM.bar.invoke(rname, "retire")
+check(not rok and get(rname) ~= nil and yaml.stringify(ITAM.io.readSeals()) == rs, "destructive retire: Cancel writes nothing")
+check(rseen and string.sub(rseen.label, 1, 4) == "⚠ " and rseen.options[2].hint == "destructive", "retire is destructive")
+check(string.find(ITAM.bar.render(rname).outerHTML, "--danger-color", 1, true), "the retire button has the danger colour")
+-- the check
+local function errors(wf) return table.concat(ITAM.checkWorkflow(wf).errors, "|") end
+local st = { a = {}, b = {} }
+check(string.find(errors({ states = st, transitions = { { name = "t", from = "a", to = "b", destructive = "yes" } } }), "destructive", 1, true), "destructive = yes is refused")
+check(string.find(errors({ states = st, transitions = { { name = "t", from = "a", to = "b", auto = true, destructive = true, when = { function() return true end } } } }), "nobody to ask", 1, true), "destructive on an automatic transition is refused")
+check(string.find(errors({ states = st, transitions = { { name = "t", from = "a", to = "b", destructive = true, confirm = false } } }), "contradicts", 1, true), "destructive with confirm = false is refused")
 ITAM.useWorkflow(ITAM.workflows.default)
 ITAM.bar.confirm, ITAM.bar.pick, ITAM.bar.go = confirm0, pick0, go0
 ITAM.bar.quiet = false

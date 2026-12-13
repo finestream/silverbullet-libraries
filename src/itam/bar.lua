@@ -118,10 +118,29 @@ function ITAM.bar.pick(spec)
 end
 
 -----------------------------------------------------------------------
--- ITAM.bar.confirmOptions(question, page, transitionName)
+-- ITAM.bar.escape(text)
+--
+-- The help text of the picker is inserted as HTML: `&`, `<` and `>` of
+-- the text (a reason names pages) are escaped. The label and the option
+-- fields are rendered as text and need nothing.
+--
+-- Returns: the escaped string
+-----------------------------------------------------------------------
+function ITAM.bar.escape(text)
+	local escaped = tostring(text or "")
+	escaped = string.gsub(escaped, "&", "&amp;")
+	escaped = string.gsub(escaped, "<", "&lt;")
+	escaped = string.gsub(escaped, ">", "&gt;")
+	return escaped
+end
+
+-----------------------------------------------------------------------
+-- ITAM.bar.confirmOptions(question, page, transitionName, destructive)
 --
 -- The picker of a confirmation as data: the label is the generic
--- question `<transition> "<page>"?`, the help text the question, the
+-- question `<transition> "<page>"?` (with a warning sign in front for a
+-- destructive transition, whose option also gets the chip `destructive`
+-- and the class `sb-in-danger`), the help text the question (escaped), the
 -- options Cancel (orderId 0) and then the transition (orderId 1). With
 -- nothing typed the picker orders by orderId, so Cancel is highlighted
 -- and Enter cancels (editor.confirm cannot do that: its OK button takes
@@ -129,20 +148,27 @@ end
 --
 -- Returns: { label, help, options }
 -----------------------------------------------------------------------
-function ITAM.bar.confirmOptions(question, page, transitionName)
+function ITAM.bar.confirmOptions(question, page, transitionName, destructive)
 	local short = string.match(page or "", "[^/]+$") or tostring(page)
+	local label = transitionName .. " \"" .. short .. "\"?"
+	local option = { name = transitionName, description = "Run " .. transitionName, orderId = 1 }
+	if destructive then
+		label = "⚠ " .. label
+		option.hint = "destructive"
+		option.cssClass = "sb-in-danger"
+	end
 	return {
-		label = transitionName .. " \"" .. short .. "\"?",
-		help = question,
+		label = label,
+		help = ITAM.bar.escape(question),
 		options = {
 			{ name = "Cancel", description = "Do nothing", orderId = 0 },
-			{ name = transitionName, description = "Run " .. transitionName, orderId = 1 },
+			option,
 		},
 	}
 end
 
 -----------------------------------------------------------------------
--- ITAM.bar.confirm(question, transitionName, page)
+-- ITAM.bar.confirm(question, transitionName, page, destructive)
 --
 -- Shows the question of a transition with `confirm` as a picker;
 -- replaceable like ask and go.
@@ -150,8 +176,8 @@ end
 -- Returns: true when the transition's own option is picked, false for
 -- Cancel and Escape
 -----------------------------------------------------------------------
-function ITAM.bar.confirm(question, transitionName, page)
-	local picked = ITAM.bar.pick(ITAM.bar.confirmOptions(question, page, transitionName))
+function ITAM.bar.confirm(question, transitionName, page, destructive)
+	local picked = ITAM.bar.pick(ITAM.bar.confirmOptions(question, page, transitionName, destructive))
 	return picked ~= nil and picked.name == transitionName
 end
 
@@ -171,7 +197,7 @@ function ITAM.bar.blockedOptions(entry)
 		table.insert(options, { name = entry.offer.name, description = entry.offer.page, orderId = 0 })
 	end
 	table.insert(options, { name = "Cancel", description = "Do nothing", orderId = 1 })
-	return { label = entry.name .. " is not possible yet", help = entry.reason, options = options }
+	return { label = entry.name .. " is not possible yet", help = ITAM.bar.escape(entry.reason), options = options }
 end
 
 -----------------------------------------------------------------------
@@ -215,13 +241,13 @@ function ITAM.bar.invoke(name, transitionName)
 		ITAM.bar.blocked(entry)
 		return false, entry.reason
 	end
-	local question, refusal = ITAM.confirmation(name, transitionName)
+	local question, refusal, destructive = ITAM.confirmation(name, transitionName)
 	if refusal then
 		notify("ITAM: " .. transitionName .. " refused: " .. tostring(refusal), "error")
 		return false, refusal
 	end
 	if question then
-		local asked, yes = pcall(ITAM.bar.confirm, question, transitionName, name)
+		local asked, yes = pcall(ITAM.bar.confirm, question, transitionName, name, destructive)
 		if not asked or yes ~= true then return false, "cancelled" end
 	end
 	local was = busy
@@ -274,7 +300,10 @@ function ITAM.bar.render(name)
 			title = button.reason or button.name,
 			onclick = function() ITAM.bar.invoke(name, button.name) end,
 		}
-		if not button.ok then attributes.style = "opacity:0.5;" end
+		local style = ""
+		if button.destructive then style = "color:var(--danger-color, #b4232f);border-color:var(--danger-color, #b4232f);" end
+		if not button.ok then style = style .. "opacity:0.5;" end
+		if style ~= "" then attributes.style = style end
 		bar.appendChild(node("button", attributes, button.name))
 	end
 	return bar

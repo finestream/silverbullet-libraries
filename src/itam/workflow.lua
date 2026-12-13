@@ -40,6 +40,14 @@
 --                question; it writes nothing); missing or false asks
 --                nothing. ITAM.run never asks. Example:
 --                  confirm = "Retire this decision? It leaves force and moves to the archive."
+--                `destructive = true` (optional, manual transitions only)
+--                marks a transition with a large effect: it always asks
+--                (the `confirm` text, else the generic question, also
+--                when a `confirm` function returns nil), the picker shows
+--                a warning sign, a `destructive` chip and the danger
+--                colour, and the bar button has the danger colour. The
+--                check refuses a non-boolean, an automatic transition and
+--                `confirm = false`.
 --
 -- The engine (ITAM.run): a manual transition is checked and run, then
 -- the automatic transitions from the state it reached are evaluated in
@@ -643,6 +651,13 @@ function ITAM.checkWorkflow(wf)
 		if confirm ~= nil and confirm ~= true and confirm ~= false
 			and type(confirm) ~= "string" and type(confirm) ~= "function" then
 			table.insert(errors, label .. ": confirm is not true, false, a string or a function")
+		end
+		if t.destructive ~= nil and type(t.destructive) ~= "boolean" then
+			table.insert(errors, label .. ": destructive is not true or false")
+		elseif t.destructive == true and t.auto then
+			table.insert(errors, label .. " is automatic and has nobody to ask (destructive)")
+		elseif t.destructive == true and confirm == false then
+			table.insert(errors, label .. ": destructive always asks, so confirm = false contradicts it")
 		end
 		if t.auto then
 			if confirm ~= nil and confirm ~= false then
@@ -1502,7 +1517,7 @@ function ITAM.available(name, opts)
 			local ctx = makeCtx(run, t)
 			local result = evaluate(ctx, t.when)
 			table.insert(list, { name = t.name, to = t.to, ok = result.ok, reason = result.reason,
-				hidden = result.hidden, offer = result.offer })
+				hidden = result.hidden, offer = result.offer, destructive = t.destructive == true })
 		end
 	end
 	return list
@@ -1514,10 +1529,12 @@ end
 -- What the person is asked before a manual transition (`confirm`), for
 -- the bar and the commands. The conditions come first: a transition that
 -- would be refused returns its reason and no question. Writes nothing.
--- A `confirm` function that fails asks the generic question.
+-- A `confirm` function that fails asks the generic question. A
+-- destructive transition always asks: without a question of its own (no
+-- `confirm`, a function returning nil) it is the generic one.
 --
--- Returns: question, reason; the question is nil for no question, the
--- reason is set when a condition does not hold (or there is no such
+-- Returns: question, reason, destructive; the question is nil for no
+-- question, destructive is true for a destructive transition, the reason is set when a condition does not hold (or there is no such
 -- transition)
 -----------------------------------------------------------------------
 function ITAM.confirmation(name, transitionName, opts)
@@ -1535,16 +1552,17 @@ function ITAM.confirmation(name, transitionName, opts)
 	local ctx = makeCtx(run, transition)
 	local ok, reason = holds(ctx, transition.when)
 	if not ok then return nil, reason end
+	local destructive = transition.destructive == true
 	local confirm = transition.confirm
-	if not confirm then return nil, nil end
 	local generic = transitionName .. " \"" .. shortOf(name) .. "\"?"
-	if confirm == true then return generic, nil end
-	if type(confirm) == "string" then return confirm, nil end
+	if not confirm then return (destructive and generic or nil), nil, destructive end
+	if confirm == true then return generic, nil, destructive end
+	if type(confirm) == "string" then return confirm, nil, destructive end
 	ctx.refresh()
 	local called, question = pcall(confirm, ctx)
-	if not called then return generic, nil end
-	if type(question) == "string" and question ~= "" then return question, nil end
-	return nil, nil
+	if not called then return generic, nil, destructive end
+	if type(question) == "string" and question ~= "" then return question, nil, destructive end
+	return (destructive and generic or nil), nil, destructive
 end
 
 -----------------------------------------------------------------------
@@ -1856,6 +1874,7 @@ ITAM.workflows.default = {
 			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft }, actions = { act.copyToDraft("Decision/Drafts/"), act.newVersion } },
 		{ name = "retire", from = "accepted", to = "deprecated",
 			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft },
+			destructive = true,
 			confirm = "Retire this decision? It leaves force and moves to the archive.",
 			actions = { act.moveTo("Decision/Archive/", true), act.relink } },
 	},
