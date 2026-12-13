@@ -373,11 +373,7 @@ function ImageGallery.imageGallery(directory, cols, rows, width, height)
 		ImageGallery.state[key] = current
 		pageGrid(current)
 		for index, grid in pairs(grids) do
-			if index == current then
-				grid.style.display = "grid"
-			else
-				grid.style.display = "none"
-			end
+			grid.style.display = index == current and "grid" or "none"
 		end
 		if label ~= nil then
 			label.textContent = string.format("Page %d of %d (%d images)",
@@ -499,37 +495,50 @@ function ImageGallery.viewPage(reference)
 	for index, document in ipairs(images) do
 		if document.name == path then
 			position = index
+			break
 		end
 	end
 	if position == nil then
 		return "# Image not found\n\nNo image `" .. path .. "` in this space.\n"
 	end
 
+	-- Links to the neighbours; one whose path has no reference is left out.
 	local navigation = {}
-	if position > 1 then
-		local previous = ImageGallery.viewRef(images[position - 1].name)
-		if previous ~= nil then
-			table.insert(navigation, "[[" .. previous .. "|‹ Previous]]")
+	local function addLink(offset, label)
+		local neighbour = images[position + offset]
+		local ref = neighbour and ImageGallery.viewRef(neighbour.name)
+		if ref ~= nil then
+			table.insert(navigation, "[[" .. ref .. "|" .. label .. "]]")
 		end
 	end
+	addLink(-1, "‹ Previous")
 	table.insert(navigation, string.format("%d of %d in `%s`",
 		position, # images, ImageGallery.displayDirectory(directory)))
-	if position < # images then
-		local following = ImageGallery.viewRef(images[position + 1].name)
-		if following ~= nil then
-			table.insert(navigation, "[[" .. following .. "|Next ›]]")
-		end
-	end
+	addLink(1, "Next ›")
 
-	local page = {}
-	table.insert(page, "# " .. (path:match("([^/]+)$") or path))
-	table.insert(page, "")
-	table.insert(page, "![[" .. path .. "]]")
-	table.insert(page, "")
-	table.insert(page, table.concat(navigation, " · "))
-	table.insert(page, "")
-	table.insert(page, "Document: [[" .. path .. "]]")
-	return table.concat(page, "\n")
+	return table.concat({
+		"# " .. (path:match("([^/]+)$") or path),
+		"",
+		"![[" .. path .. "]]",
+		"",
+		table.concat(navigation, " · "),
+		"",
+		"Document: [[" .. path .. "]]"
+	}, "\n")
+end
+
+-----------------------------------------------------------------------
+-- ImageGallery.insertGallery()
+--
+-- Prompts for a gallery and inserts its directive at the cursor; does
+-- nothing when a prompt was cancelled. Shared by the command and the
+-- slash command.
+-----------------------------------------------------------------------
+function ImageGallery.insertGallery()
+	local directive = ImageGallery.promptGallery()
+	if directive ~= nil then
+		editor.insertAtCursor(directive, false, false)
+	end
 end
 
 -----------------------------------------------------------------------
@@ -537,13 +546,7 @@ end
 -----------------------------------------------------------------------
 command.define {
 	name = "ImageGallery: Insert Gallery",
-	run = function()
-		local directive = ImageGallery.promptGallery()
-		if directive == nil then
-			return
-		end
-		editor.insertAtCursor(directive, false, false)
-	end
+	run = ImageGallery.insertGallery
 }
 
 -----------------------------------------------------------------------
@@ -558,13 +561,7 @@ command.define {
 -----------------------------------------------------------------------
 slashCommand.define {
 	name = "imageGallery",
-	run = function()
-		local directive = ImageGallery.promptGallery()
-		if directive == nil then
-			return
-		end
-		editor.insertAtCursor(directive, false, false)
-	end
+	run = ImageGallery.insertGallery
 }
 
 -----------------------------------------------------------------------
@@ -574,9 +571,7 @@ slashCommand.define {
 -----------------------------------------------------------------------
 virtualPage.define {
 	pattern = "imageGallery:(.+)",
-	run = function(reference)
-		return ImageGallery.viewPage(reference)
-	end
+	run = ImageGallery.viewPage
 }
 
 -----------------------------------------------------------------------
