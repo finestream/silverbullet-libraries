@@ -55,7 +55,10 @@ jobs:
         uses: anthropics/claude-code-action@9f8ede8e419ef9c96137a6e6da7e943d25a08412 # v1.0.292
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          include_comments_by_actor: finestream
+          # Only finestream's comments and Claude's own earlier answers reach the
+          # model: others' comments stay out (prompt injection), while a run can
+          # still see what an earlier run asked or proposed on the same issue.
+          include_comments_by_actor: finestream,claude[bot]
           show_full_output: false
           claude_args: |
             --permission-mode acceptEdits
