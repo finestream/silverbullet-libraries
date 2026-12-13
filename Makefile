@@ -26,6 +26,7 @@ ITAM_AREAS ?= infrastructure, knowledge
 ITAM_DECIDERS ?= @me
 ITAM_JOB_STATUSES ?= active, parked
 ITAM_DR_STATUSES ?= proposed, provisional, accepted, superseded, deprecated, rejected, draft
+ITAM_DR_WORKFLOW ?=
 UT_EXCLUDE ?= Library/, Archive/
 UT_PROPOSED_PREFIX ?= Drafts/
 UT_CONFLICT_MARKERS ?= true
@@ -64,10 +65,11 @@ imagegallery_DOCS := imagegallery.md
 imagegallery_LUA := imagegallery.lua
 
 # decisions.lua uses the table helpers that views.lua exports as views.*, so
-# the order is itam, backup, views, decisions.
+# the order is itam, workflow, backup, views, decisions (workflow.lua replaces
+# the lifecycle before decisions.lua builds the schema from it).
 itam_PAGE := ITAM
 itam_DOCS := itam.md
-itam_LUA := itam.lua backup.lua views.lua decisions.lua
+itam_LUA := itam.lua workflow.lua backup.lua views.lua decisions.lua
 itam_FILES := ITAM/Templates/Decision.md ITAM/Templates/Host.md ITAM/Templates/Job.md \
 	ITAM/Templates/Network.md ITAM/Templates/Policy.md ITAM/Templates/Service.md \
 	ITAM/Templates/Storage.md
@@ -82,7 +84,7 @@ RELEASE_MINOR_FILE ?= RELEASE_MINOR
 RELEASE_PATCH_FILE ?= RELEASE_PATCH
 RELEASE_DIR ?= releases
 
-.PHONY: help all build clean test testspace release changelog $(LIBRARIES)
+.PHONY: help all build clean test test-workflow testspace release changelog $(LIBRARIES)
 
 ###############################################################################
 # Build
@@ -123,6 +125,15 @@ test: all testspace
 	@echo "Starting SilverBullet in Docker..."
 	@test/serve.sh "$(SB_IMAGE)" "$(SB_CONTAINER)" "$(SB_HOST_PORT)" "$(CURDIR)/$(TEST_TEST_DIR)"
 	@$(OPEN_COMMAND) "http://localhost:$(SB_HOST_PORT)/test/"
+
+# test-workflow: the automated test of the decision lifecycle. Builds the test
+# space with the default workflow on, starts SilverBullet in Docker, waits for
+# the new code and runs test/workflow.sh against its Runtime API.
+test-workflow: all
+	@$(MAKE) --no-print-directory testspace ITAM_DR_WORKFLOW=default
+	@test/serve.sh "$(SB_IMAGE)" "$(SB_CONTAINER)" "$(SB_HOST_PORT)" "$(CURDIR)/$(TEST_TEST_DIR)" > test/serve.log
+	@cat test/serve.log
+	@bash test/workflow.sh "http://localhost:$(SB_HOST_PORT)/test" "$$(sed -n 's/^API token: //p' test/serve.log)"
 
 testspace: all
 	@echo "Preparing SilverBullet testspace..."
@@ -215,6 +226,8 @@ testspace: all
 	@printf '          owner = "%s", -- owner of a new decision\n' \
 		"$(ITAM_DECIDERS)" \
 		>> "$(TEST_TEST_DIR)/CONFIG.md"
+	@if [ -n "$(ITAM_DR_WORKFLOW)" ]; then printf '          workflow = "%s", -- the lifecycle ITAM runs; its states replace statuses\n' \
+		"$(ITAM_DR_WORKFLOW)" >> "$(TEST_TEST_DIR)/CONFIG.md"; fi
 	@printf '          statuses = { %s }, -- the lifecycle, in order; a name alone has no dot and no role\n' \
 		"$$(printf '%s' '$(ITAM_DR_STATUSES)' | sed 's/ *, */", "/g; s/^/"/; s/$$/"/')" \
 		>> "$(TEST_TEST_DIR)/CONFIG.md"
@@ -322,6 +335,8 @@ help:
 	@printf "\nTest:\n"
 	@printf "  test\t\t\tPrepare the testspace, start SilverBullet in"
 	@printf " Docker,\n    and open it in a browser\n"
+	@printf "  test-workflow\t\tRun the automated test of the ITAM decision\n"
+	@printf "    lifecycle (SilverBullet in Docker, Runtime API)\n"
 	@printf "  testspace\t\tPrepare the SilverBullet testspace and copy the\n"
 	@printf "    built libraries into it\n"
 	@printf "\nRelease and versioning (per library):\n"

@@ -1,0 +1,1367 @@
+
+-----------------------------------------------------------------------
+-- Decision lifecycle (workflow)
+--
+-- ITAM runs the lifecycle of a decision record when `itam.dr.workflow`
+-- is set; without it nothing here is active: no seals, no transitions,
+-- `dr.statuses` as before.
+--
+-- A workflow is { states = {…}, transitions = {…} }:
+--
+--   states       keyed by the value of `status`; properties: `dot`,
+--                `active`, `provisional` (as dr.statuses), `sealed`
+--                (the page is sealed when it enters the state) and
+--                `inForce` (the page of the state is the binding one;
+--                see ITAM.cond.noPageInForce). The states replace
+--                dr.statuses.
+--   transitions  a list, its order matters; each { name, from, to,
+--                auto, when, actions }. `to = from` is allowed for a
+--                manual transition (a vote); `to = nil` leaves the
+--                lifecycle. `when` is a list of conditions
+--                `function(ctx) -> ok, reason`, all must hold;
+--                `actions` a list of `function(ctx)`, called in order.
+--                An automatic transition (`auto = true`) has no button.
+--
+-- The engine (ITAM.run): a manual transition is checked and run, then
+-- the automatic transitions from the state it reached are evaluated in
+-- list order and the first whose conditions hold fires, and so on. An
+-- automatic transition may not enter a state twice in a run. Every
+-- write goes through the `ctx.*` helpers, which record what was there
+-- in a journal (kept in the seals page) first; a failing action
+-- replays the journal backwards. A page that changed since the run
+-- read it makes the run start once more on the new text.
+-----------------------------------------------------------------------
+ITAM.actions = {}
+ITAM.cond = {}
+ITAM.workflows = {}
+
+-- The state of the engine: set while a run changes pages, so that the
+-- editor can tell an ITAM change from a person's.
+ITAM.running = false
+
+local baseNames = ITAM.drStatuses
+local baseByName = {}
+for _, name in ipairs(baseNames) do baseByName[name] = ITAM.drStatusOf(name) end
+
+local active = nil -- the workflow in use, nil for none or a refused one
+
+-----------------------------------------------------------------------
+-- Text helpers
+-----------------------------------------------------------------------
+
+-----------------------------------------------------------------------
+-- shortOf(name), folderOf(name)
+--
+-- "A/B/C" -> "C"; "A/B/C" -> "A/B/"
+-----------------------------------------------------------------------
+local function shortOf(name)
+	return string.match(name, "[^/]+$") or name
+end
+
+local function folderOf(name)
+	return string.match(name, "^(.*/)") or ""
+end
+
+-----------------------------------------------------------------------
+-- normalise(text)
+--
+-- The text with CRLF line endings turned into LF; what is hashed
+-----------------------------------------------------------------------
+local function normalise(text)
+	local lf = string.gsub(text, "\r\n", "\n")
+	return lf
+end
+
+-----------------------------------------------------------------------
+-- sha(text)
+--
+-- The SHA-256 of the normalised text
+-----------------------------------------------------------------------
+local function sha(text)
+	return crypto.sha256(normalise(text))
+end
+
+-----------------------------------------------------------------------
+-- splitLines(text), joinLines(lines)
+--
+-- A text as a list of lines and back (a final newline is a final empty
+-- line, so that the round trip is exact)
+-----------------------------------------------------------------------
+local function splitLines(text)
+	local lines = {}
+	for line in string.gmatch(text .. "\n", "(.-)\n") do table.insert(lines, line) end
+	return lines
+end
+
+local function joinLines(lines)
+	return table.concat(lines, "\n")
+end
+
+-----------------------------------------------------------------------
+-- frontmatterEnd(lines)
+--
+-- The index of the line that closes the frontmatter, nil when the page
+-- has none
+-----------------------------------------------------------------------
+local function frontmatterEnd(lines)
+	if lines[1] ~= "---" then return nil end
+	for i = 2, #lines do
+		if lines[i] == "---" then return i end
+	end
+	return nil
+end
+
+-----------------------------------------------------------------------
+-- parseFrontmatter(text)
+--
+-- The frontmatter of a page text as a table ({} when there is none)
+-----------------------------------------------------------------------
+local function parseFrontmatter(text)
+	local lines = splitLines(normalise(text or ""))
+	local close = frontmatterEnd(lines)
+	if not close or close == 2 then return {} end
+	local ok, parsed = pcall(yaml.parse, table.concat(lines, "\n", 2, close - 1))
+	if ok and type(parsed) == "table" then return parsed end
+	return {}
+end
+
+-----------------------------------------------------------------------
+-- sortedKeys(t)
+--
+-- The keys of a table, sorted, so that a change is deterministic
+-----------------------------------------------------------------------
+local function sortedKeys(t)
+	local keys = {}
+	for key, _ in pairs(t) do table.insert(keys, key) end
+	table.sort(keys)
+	return keys
+end
+
+-----------------------------------------------------------------------
+-- renderKey(key, value)
+--
+-- A frontmatter key as lines of YAML
+-----------------------------------------------------------------------
+local function renderKey(key, value)
+	local rendered = yaml.stringify({ [key] = value })
+	local lines = splitLines(rendered)
+	if lines[#lines] == "" then table.remove(lines) end
+	return lines
+end
+
+-----------------------------------------------------------------------
+-- ITAM.setFrontmatter(text, changes)
+--
+-- The page text with the keys of `changes` set in the frontmatter (a
+-- nil value removes the key; `changes` is a table, so remove a key
+-- with ITAM.setFrontmatter(text, {}, { "key" })). Line by line: only
+-- the lines of a changed key are replaced, every other line and
+-- comment stays; a trailing comment of a one-line key stays when it
+-- is replaced by a one-line value. Line endings are kept.
+--
+-- Returns: the new text
+-----------------------------------------------------------------------
+function ITAM.setFrontmatter(text, changes, removed)
+	local crlf = string.find(text, "\r\n", 1, true) ~= nil
+	local lines = splitLines(normalise(text))
+	local close = frontmatterEnd(lines)
+	if not close then
+		table.insert(lines, 1, "---")
+		table.insert(lines, 2, "---")
+		close = 2
+	end
+	local keys = sortedKeys(changes)
+	for _, key in ipairs(removed or {}) do table.insert(keys, key) end
+	for _, key in ipairs(keys) do
+		local value = changes[key]
+		local first = nil
+		for i = 2, close - 1 do
+			if first == nil and string.sub(lines[i], 1, #key + 1) == key .. ":" then first = i end
+		end
+		local last = first
+		if first then
+			while last + 1 < close do
+				local next = lines[last + 1]
+				if string.match(next, "^%s") or string.match(next, "^%-%s") or next == "-" then
+					last = last + 1
+				else
+					break
+				end
+			end
+		end
+		local rendered = {}
+		if value ~= nil then rendered = renderKey(key, value) end
+		if first and #rendered == 1 and first == last then
+			local comment = string.match(lines[first], "^[^:]+:[^#]*(%s+#.*)$")
+			if comment then rendered[1] = rendered[1] .. comment end
+		end
+		if first then
+			for _ = first, last do table.remove(lines, first) end
+			close = close - (last - first + 1)
+			for i, line in ipairs(rendered) do table.insert(lines, first + i - 1, line) end
+			close = close + #rendered
+		else
+			for i, line in ipairs(rendered) do table.insert(lines, close + i - 1, line) end
+			close = close + #rendered
+		end
+	end
+	local out = joinLines(lines)
+	if crlf then out = string.gsub(out, "\n", "\r\n") end
+	return out
+end
+
+-----------------------------------------------------------------------
+-- contentHash(text)
+--
+-- The hash a vote is cast on: the normalised page text without its
+-- `approvals`, so that writing a vote does not consume it
+-----------------------------------------------------------------------
+local function contentHash(text)
+	return sha(ITAM.setFrontmatter(text, {}, { "approvals" }))
+end
+
+-----------------------------------------------------------------------
+-- Pages: reading and writing
+--
+-- A page that is open in the editor is read from and written to the
+-- editor (the text on disk may be behind), with a targeted edit; every
+-- other page goes through the space.
+-----------------------------------------------------------------------
+
+-----------------------------------------------------------------------
+-- openPage()
+--
+-- The name of the page open in the editor, nil when there is none
+-----------------------------------------------------------------------
+local function openPage()
+	local ok, name = pcall(editor.getCurrentPage)
+	if ok and type(name) == "string" then return name end
+	return nil
+end
+
+-----------------------------------------------------------------------
+-- readText(name)
+--
+-- The text of a page, nil when it does not exist
+-----------------------------------------------------------------------
+local function readText(name)
+	if name == nil then return nil end
+	if openPage() == name then return editor.getText() end
+	if space.pageExists(name) then return space.readPage(name) end
+	return nil
+end
+
+-----------------------------------------------------------------------
+-- writeText(name, text)
+--
+-- Writes a page: a targeted edit of the open page (the text between
+-- the common beginning and the common end of the old and the new text),
+-- space.writePage for the others
+-----------------------------------------------------------------------
+local function writeText(name, text)
+	if openPage() == name then
+		local old = editor.getText()
+		local p = 0
+		local limit = math.min(#old, #text)
+		while p < limit and string.sub(old, p + 1, p + 1) == string.sub(text, p + 1, p + 1) do p = p + 1 end
+		local s = 0
+		limit = limit - p
+		while s < limit and string.sub(old, #old - s, #old - s) == string.sub(text, #text - s, #text - s) do s = s + 1 end
+		if p + s < #old or p + s < #text then
+			editor.replaceRange(p, #old - s, string.sub(text, p + 1, #text - s))
+		end
+		return
+	end
+	space.writePage(name, text)
+end
+
+-----------------------------------------------------------------------
+-- removePage(name)
+--
+-- Deletes a page that exists
+-----------------------------------------------------------------------
+local function removePage(name)
+	if space.pageExists(name) then space.deletePage(name) end
+end
+
+-----------------------------------------------------------------------
+-- Seals
+--
+-- The seals page holds one `yaml` block: `pages` (per page name:
+-- sha256, version, sealed, by), `acks` (acknowledgements) and, while a
+-- run is unfinished, the `journal`. It is a `yaml` block and not
+-- `data`, so nothing is indexed and nothing runs.
+-----------------------------------------------------------------------
+
+-----------------------------------------------------------------------
+-- readSeals()
+--
+-- The content of the seals page as a table with `pages` and `acks`
+-----------------------------------------------------------------------
+local function readSeals()
+	local data = {}
+	local name = ITAM.config().dr.seals
+	if space.pageExists(name) then
+		local block = string.match(space.readPage(name), "```yaml\n(.-)\n```")
+		if block then
+			local ok, parsed = pcall(yaml.parse, block)
+			if ok and type(parsed) == "table" then data = parsed end
+		end
+	end
+	data.pages = data.pages or {}
+	data.acks = data.acks or {}
+	return data
+end
+
+-----------------------------------------------------------------------
+-- writeSeals(data)
+--
+-- Writes the seals page
+-----------------------------------------------------------------------
+local function writeSeals(data)
+	local name = ITAM.config().dr.seals
+	space.writePage(name, "# ITAM seals\n\nWritten by ITAM; do not edit.\n\n```yaml\n"
+		.. yaml.stringify(data) .. "```\n")
+end
+
+-----------------------------------------------------------------------
+-- versionOf(fm)
+--
+-- The version of a decision: a whole number, 1 when missing
+-----------------------------------------------------------------------
+local function versionOf(fm)
+	return tonumber(fm.version) or 1
+end
+
+-----------------------------------------------------------------------
+-- ITAM.sealOf(name)
+--
+-- The seal entry of a page, nil when it is not sealed
+-----------------------------------------------------------------------
+function ITAM.sealOf(name)
+	return readSeals().pages[name]
+end
+
+-----------------------------------------------------------------------
+-- ITAM.sealState(name)
+--
+-- "sealed" (the text matches the seal), "changed" (it does not) or
+-- "unsealed" (no seal)
+-----------------------------------------------------------------------
+function ITAM.sealState(name)
+	local entry = ITAM.sealOf(name)
+	if not entry then return "unsealed" end
+	local text = readText(name)
+	if text and sha(text) == entry.sha256 then return "sealed" end
+	return "changed"
+end
+
+-----------------------------------------------------------------------
+-- setSeal(run, name, entry)
+--
+-- Sets (or, with nil, removes) the seal of a page; when a run is going
+-- the previous entry is journaled with it, in the same write
+-----------------------------------------------------------------------
+local function setSeal(run, name, entry)
+	local data = readSeals()
+	if run then
+		data.journal = data.journal or { run = run.id, entries = {} }
+		table.insert(data.journal.entries, { kind = "seal", name = name, existed = data.pages[name] ~= nil, old = data.pages[name] })
+	end
+	data.pages[name] = entry
+	writeSeals(data)
+end
+
+-----------------------------------------------------------------------
+-- doSeal(run, name, me)
+--
+-- Seals a page: the hash of its text with its version, the time and
+-- the person; the entry is read back, a mismatch is an error
+-----------------------------------------------------------------------
+local function doSeal(run, name, me)
+	local text = readText(name)
+	if not text then error("cannot seal " .. name .. ": the page does not exist") end
+	local fm = parseFrontmatter(text)
+	local by = nil
+	if me then by = me.name end
+	setSeal(run, name, {
+		sha256 = sha(text), version = versionOf(fm),
+		sealed = os.date("%Y-%m-%dT%H:%M:%S"), by = by,
+	})
+	local entry = ITAM.sealOf(name)
+	local again = readText(name)
+	if not entry or not again or entry.sha256 ~= sha(again) then
+		error("the seal of " .. name .. " does not match what was read back")
+	end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.seal(name)
+--
+-- Seals a page outside a run (e.g. "Seal all")
+-----------------------------------------------------------------------
+function ITAM.seal(name)
+	doSeal(nil, name, identity.own())
+end
+
+-----------------------------------------------------------------------
+-- ITAM.unfinishedJournal()
+--
+-- The journal of a run that did not finish, nil when there is none
+-----------------------------------------------------------------------
+function ITAM.unfinishedJournal()
+	local journal = readSeals().journal
+	if journal and journal.entries and #journal.entries > 0 then return journal end
+	return nil
+end
+
+-----------------------------------------------------------------------
+-- ITAM.rewind()
+--
+-- Replays the journal backwards: every page gets back the text it had
+-- (or is deleted when it did not exist), every seal its old entry.
+-- Clears the journal.
+--
+-- Returns: the number of entries replayed
+-----------------------------------------------------------------------
+function ITAM.rewind()
+	local journal = readSeals().journal
+	if not journal or not journal.entries then return 0 end
+	local entries = journal.entries
+	local seals = {}
+	for i = #entries, 1, -1 do
+		local entry = entries[i]
+		if entry.kind == "page" then
+			if entry.existed then writeText(entry.name, entry.old) else removePage(entry.name) end
+		else
+			table.insert(seals, entry)
+		end
+	end
+	local data = readSeals()
+	for _, entry in ipairs(seals) do
+		if entry.existed then data.pages[entry.name] = entry.old else data.pages[entry.name] = nil end
+	end
+	data.journal = nil
+	writeSeals(data)
+	return #entries
+end
+
+-----------------------------------------------------------------------
+-- Identities
+-----------------------------------------------------------------------
+
+-----------------------------------------------------------------------
+-- identities(value)
+--
+-- A frontmatter value of people (one identity, several separated by
+-- commas or spaces, or a list) as a list of names without the "@"
+-----------------------------------------------------------------------
+local function identities(value)
+	local out = {}
+	local function add(text)
+		for part in string.gmatch(tostring(text), "[^,%s]+") do
+			local bare = string.gsub(part, "^@", "")
+			table.insert(out, bare)
+		end
+	end
+	if type(value) == "table" then
+		for _, entry in ipairs(value) do add(entry) end
+	elseif value ~= nil then
+		add(value)
+	end
+	return out
+end
+
+local function nameOf(me)
+	if me and me.name then
+		local bare = string.gsub(tostring(me.name), "^@", "")
+		return bare
+	end
+	return nil
+end
+
+local function contains(list, value)
+	for _, entry in ipairs(list) do
+		if entry == value then return true end
+	end
+	return false
+end
+
+-----------------------------------------------------------------------
+-- Workflow: the configuration
+-----------------------------------------------------------------------
+
+-----------------------------------------------------------------------
+-- orderStates(wf)
+--
+-- The state names in their order: `wf.order` when given, else by first
+-- appearance in the transitions, then the rest by name
+-----------------------------------------------------------------------
+local function orderStates(wf)
+	local names, seen = {}, {}
+	local function add(name)
+		if name ~= nil and wf.states[name] and not seen[name] then
+			seen[name] = true
+			table.insert(names, name)
+		end
+	end
+	for _, name in ipairs(ITAM.list(wf.order)) do add(name) end
+	for _, t in ipairs(ITAM.list(wf.transitions)) do
+		add(t.from)
+		add(t.to)
+	end
+	for _, name in ipairs(sortedKeys(wf.states)) do add(name) end
+	return names
+end
+
+-----------------------------------------------------------------------
+-- ITAM.checkWorkflow(wf)
+--
+-- The check of a workflow: { errors, info }, lists of text. An error
+-- refuses the workflow: an unknown state in a transition, an action or
+-- a condition that is not a function, an automatic transition without
+-- `when` or with `to = from`, a missing name. Information: states that
+-- cannot be reached from the first one, transitions nobody can run,
+-- two automatic transitions from the same state (with their order).
+-----------------------------------------------------------------------
+function ITAM.checkWorkflow(wf)
+	local errors, info = {}, {}
+	if type(wf) ~= "table" or type(wf.states) ~= "table" or next(wf.states) == nil then
+		table.insert(errors, "The workflow has no states")
+		return { errors = errors, info = info }
+	end
+	if type(wf.transitions) ~= "table" then
+		table.insert(errors, "The workflow has no transitions")
+		return { errors = errors, info = info }
+	end
+	local transitions = wf.transitions
+	for i, t in ipairs(transitions) do
+		local label = "Transition " .. tostring(t.name or ("#" .. i))
+		if not t.name then table.insert(errors, label .. " has no name") end
+		if t.from == nil or not wf.states[t.from] then
+			table.insert(errors, label .. ": unknown state in from: " .. tostring(t.from))
+		end
+		if t.to ~= nil and not wf.states[t.to] then
+			table.insert(errors, label .. ": unknown state in to: " .. tostring(t.to))
+		end
+		for _, key in ipairs({ "when", "actions" }) do
+			if t[key] ~= nil and type(t[key]) ~= "table" then
+				table.insert(errors, label .. ": " .. key .. " is not a list")
+			else
+				for n, entry in ipairs(t[key] or {}) do
+					if type(entry) ~= "function" then
+						table.insert(errors, label .. ": " .. key .. " #" .. n .. " is not a function")
+					end
+				end
+			end
+		end
+		if t.auto then
+			if t.when == nil or #t.when == 0 then
+				table.insert(errors, label .. " is automatic and has no conditions (when)")
+			end
+			if t.to == t.from then
+				table.insert(errors, label .. " is automatic and does not change the state")
+			end
+		end
+	end
+	if #errors > 0 then return { errors = errors, info = info } end
+
+	local names = orderStates(wf)
+	local reached = { [names[1]] = true }
+	local changed = true
+	while changed do
+		changed = false
+		for _, t in ipairs(transitions) do
+			if reached[t.from] and t.to ~= nil and not reached[t.to] then
+				reached[t.to] = true
+				changed = true
+			end
+		end
+	end
+	for _, name in ipairs(names) do
+		if not reached[name] then
+			table.insert(info, "State " .. name .. " cannot be reached from " .. names[1])
+		end
+	end
+	local autos = {}
+	for i, t in ipairs(transitions) do
+		if not reached[t.from] then
+			table.insert(info, "Transition " .. t.name .. " cannot run: " .. t.from .. " cannot be reached")
+		end
+		if t.auto then
+			autos[t.from] = autos[t.from] or {}
+			table.insert(autos[t.from], t.name)
+		end
+	end
+	for _, from in ipairs(sortedKeys(autos)) do
+		if #autos[from] > 1 then
+			table.insert(info, "Automatic transitions from " .. from .. ", in this order, the first that holds fires: "
+				.. table.concat(autos[from], ", "))
+		end
+	end
+	return { errors = errors, info = info }
+end
+
+-----------------------------------------------------------------------
+-- ITAM.useWorkflow(wf)
+--
+-- Makes `wf` the workflow in use (nil: none) and replaces the lifecycle
+-- of a decision by its states. Called with the configured workflow when
+-- the library loads, before the schema of `dr` is built from the
+-- lifecycle. A workflow with errors is refused: none is in use, and the
+-- check says why.
+--
+-- Returns: the check, { errors, info }
+-----------------------------------------------------------------------
+function ITAM.useWorkflow(wf)
+	active = nil
+	if wf == nil then
+		ITAM.applyDrStates(baseNames, baseByName)
+		ITAM.workflowCheck = { errors = {}, info = {} }
+		return ITAM.workflowCheck
+	end
+	local check = ITAM.checkWorkflow(wf)
+	ITAM.workflowCheck = check
+	if #check.errors > 0 then
+		ITAM.applyDrStates(baseNames, baseByName)
+		return check
+	end
+	local names, byName = {}, {}
+	for _, name in ipairs(orderStates(wf)) do
+		local definition = { name = name }
+		for key, value in pairs(wf.states[name]) do definition[key] = value end
+		table.insert(names, name)
+		byName[name] = definition
+	end
+	ITAM.applyDrStates(names, byName)
+	active = wf
+	return check
+end
+
+-----------------------------------------------------------------------
+-- ITAM.workflow()
+--
+-- The workflow in use, nil when none is configured or it was refused
+-----------------------------------------------------------------------
+function ITAM.workflow()
+	return active
+end
+
+local function stateOf(name)
+	if active and active.states[name] then return active.states[name] end
+	return {}
+end
+
+-----------------------------------------------------------------------
+-- Votes
+-----------------------------------------------------------------------
+
+-----------------------------------------------------------------------
+-- validVotes(fm, text)
+--
+-- The votes that count: cast on the version and the text of the page
+-- as it is now. A vote on another version or text is consumed.
+-----------------------------------------------------------------------
+local function validVotes(fm, text)
+	local out = {}
+	local version, hash = versionOf(fm), contentHash(text)
+	for _, vote in ipairs(ITAM.list(fm.approvals)) do
+		if type(vote) == "table" and vote.version == version and vote.sha256 == hash then
+			table.insert(out, vote)
+		end
+	end
+	return out
+end
+
+local function votedBy(votes, name)
+	for _, vote in ipairs(votes) do
+		if nameOf({ name = vote.by }) == name then return vote end
+	end
+	return nil
+end
+
+-----------------------------------------------------------------------
+-- siblings(ctx)
+--
+-- The other pages that carry the name of the decision (the last part
+-- of the page name) in another folder: the draft of a decision in
+-- force and the other way round. Archive copies have a version in
+-- their name and so are not siblings. Read from the space, not from
+-- the index, which lags behind a write.
+--
+-- Returns: a list of { name, state }
+-----------------------------------------------------------------------
+local function siblings(ctx)
+	local out = {}
+	local short = shortOf(ctx.original)
+	for _, page in ipairs(space.listPages()) do
+		if shortOf(page.name) == short and page.name ~= ctx.page then
+			local fm = parseFrontmatter(readText(page.name) or "")
+			if fm.status and (active == nil or active.states[fm.status]) then
+				table.insert(out, { name = page.name, state = fm.status })
+			end
+		end
+	end
+	return out
+end
+
+-----------------------------------------------------------------------
+-- inForcePage(ctx)
+--
+-- The sibling in a state with `inForce`, nil when there is none
+-----------------------------------------------------------------------
+local function inForcePage(ctx)
+	for _, sibling in ipairs(siblings(ctx)) do
+		if stateOf(sibling.state).inForce then return sibling.name end
+	end
+	return nil
+end
+
+-----------------------------------------------------------------------
+-- Conditions: ITAM.cond.*
+--
+-- `function(ctx) -> ok, reason`. Plain ones are used as they are
+-- (`isDecider`), those with arguments are factories (`quorum("approve")`).
+-----------------------------------------------------------------------
+
+function ITAM.cond.isOwner(ctx)
+	if contains(identities(ctx.fm.owner), nameOf(ctx.me)) then return true end
+	return false, "only the owner can do this"
+end
+
+function ITAM.cond.isDecider(ctx)
+	if contains(identities(ctx.fm.deciders), nameOf(ctx.me)) then return true end
+	return false, "only a decider can do this"
+end
+
+function ITAM.cond.isOwnerOrDecider(ctx)
+	local me = nameOf(ctx.me)
+	if contains(identities(ctx.fm.owner), me) or contains(identities(ctx.fm.deciders), me) then return true end
+	return false, "only the owner or a decider can do this"
+end
+
+function ITAM.cond.hasDeciders(ctx)
+	if #identities(ctx.fm.deciders) > 0 then return true end
+	return false, "the decision has no deciders"
+end
+
+function ITAM.cond.notYetVoted(ctx)
+	if votedBy(validVotes(ctx.fm, ctx.text), nameOf(ctx.me)) then
+		return false, "you have voted on this version"
+	end
+	return true
+end
+
+function ITAM.cond.anyVote(kind)
+	return function(ctx)
+		for _, vote in ipairs(validVotes(ctx.fm, ctx.text)) do
+			if vote.vote == kind then return true end
+		end
+		return false, "nobody voted " .. kind
+	end
+end
+
+function ITAM.cond.allVoted(ctx)
+	local votes = validVotes(ctx.fm, ctx.text)
+	local deciders = identities(ctx.fm.deciders)
+	if #deciders == 0 then return false, "the decision has no deciders" end
+	for _, decider in ipairs(deciders) do
+		if not votedBy(votes, decider) then return false, decider .. " has not voted" end
+	end
+	return true
+end
+
+-----------------------------------------------------------------------
+-- ITAM.cond.quorum(kind)
+--
+-- Every decider has voted `kind`, on this version and text. With no
+-- deciders it never holds.
+-----------------------------------------------------------------------
+function ITAM.cond.quorum(kind)
+	return function(ctx)
+		local votes = validVotes(ctx.fm, ctx.text)
+		local deciders = identities(ctx.fm.deciders)
+		if #deciders == 0 then return false, "the decision has no deciders" end
+		for _, decider in ipairs(deciders) do
+			local vote = votedBy(votes, decider)
+			if not vote or vote.vote ~= kind then return false, decider .. " has not voted " .. kind end
+		end
+		return true
+	end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.cond.majority(kind)
+--
+-- More than half of the deciders have voted `kind`
+-----------------------------------------------------------------------
+function ITAM.cond.majority(kind)
+	return function(ctx)
+		local deciders = identities(ctx.fm.deciders)
+		if #deciders == 0 then return false, "the decision has no deciders" end
+		local count = 0
+		for _, vote in ipairs(validVotes(ctx.fm, ctx.text)) do
+			if vote.vote == kind and contains(deciders, nameOf({ name = vote.by })) then count = count + 1 end
+		end
+		if count * 2 > #deciders then return true end
+		return false, count .. " of " .. #deciders .. " voted " .. kind
+	end
+end
+
+function ITAM.cond.noPageInForce(ctx)
+	local current = inForcePage(ctx)
+	if current then return false, current .. " is in force" end
+	return true
+end
+
+function ITAM.cond.noOpenDraft(ctx)
+	for _, sibling in ipairs(siblings(ctx)) do
+		if not stateOf(sibling.state).inForce then
+			return false, "there is an open draft: " .. sibling.name
+		end
+	end
+	return true
+end
+
+-----------------------------------------------------------------------
+-- Actions: ITAM.actions.*
+--
+-- `function(ctx)`. Plain ones are used as they are (`assignId`), those
+-- with arguments are factories (`moveTo("Decision/Approved/")`). They
+-- write through the ctx helpers only, which is what rewinds them.
+-----------------------------------------------------------------------
+
+-----------------------------------------------------------------------
+-- putArchive(ctx, name, text)
+--
+-- Writes an archive copy. A copy that is already there with exactly
+-- this text is reused (an interrupted run can finish); another page of
+-- that name is an error naming it.
+-----------------------------------------------------------------------
+local function putArchive(ctx, name, text)
+	local existing = readText(name)
+	if existing then
+		if normalise(existing) == normalise(text) then return end
+		error("the archive name is taken by another page: " .. name)
+	end
+	ctx.write(name, text)
+end
+
+function ITAM.actions.assignId(ctx)
+	if ctx.fm.id == nil then ctx.setFrontmatter(ctx.page, { id = ITAM.drNextId() }) end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.actions.requestVotes
+--
+-- Copies `deciders` into `recipients`, so that the deciders find the
+-- draft in their Mention Inbox
+-----------------------------------------------------------------------
+function ITAM.actions.requestVotes(ctx)
+	local list = identities(ctx.fm.deciders)
+	local names = {}
+	for _, name in ipairs(list) do table.insert(names, "@" .. name) end
+	ctx.setFrontmatter(ctx.page, { recipients = names })
+end
+
+-----------------------------------------------------------------------
+-- ITAM.actions.vote(kind)
+--
+-- Records the vote of the person: { by, vote, date, version, sha256 },
+-- replacing an earlier valid vote of the same person; votes that no
+-- longer count are dropped. The page is re-sealed by the engine.
+-----------------------------------------------------------------------
+function ITAM.actions.vote(kind)
+	return function(ctx)
+		local me = nameOf(ctx.me)
+		local votes = {}
+		for _, vote in ipairs(validVotes(ctx.fm, ctx.text)) do
+			if nameOf({ name = vote.by }) ~= me then table.insert(votes, vote) end
+		end
+		table.insert(votes, {
+			by = "@" .. tostring(me), vote = kind, date = os.date("%Y-%m-%d"),
+			version = versionOf(ctx.fm), sha256 = contentHash(ctx.text),
+		})
+		ctx.setFrontmatter(ctx.page, { approvals = votes })
+	end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.actions.deleteDraft(opts)
+--
+-- Deletes the page (and its seal). With opts.rounds = true the archive
+-- copies of earlier versions go with it; false (the default) keeps them.
+-----------------------------------------------------------------------
+function ITAM.actions.deleteDraft(opts)
+	opts = opts or {}
+	return function(ctx)
+		if opts.rounds then
+			local prefix = shortOf(ctx.original) .. " v"
+			for _, page in ipairs(space.listPages()) do
+				if string.sub(shortOf(page.name), 1, #prefix) == prefix
+					and string.match(string.sub(shortOf(page.name), #prefix + 1), "^%d+$") then
+					ctx.delete(page.name)
+				end
+			end
+		end
+		ctx.delete(ctx.page)
+		ctx.page = nil
+	end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.actions.archiveSelf(folder, status)
+--
+-- Moves the page to `folder` as "<name> v<version>" with `status` (the
+-- state the transition goes to when not given). It is sealed when that
+-- state is sealed. The page is then gone from where it was: a later
+-- action (newVersion) can create the next draft there.
+-----------------------------------------------------------------------
+function ITAM.actions.archiveSelf(folder, status)
+	return function(ctx)
+		local state = status or ctx.to
+		local name = folder .. shortOf(ctx.original) .. " v" .. versionOf(ctx.fm)
+		putArchive(ctx, name, ITAM.setFrontmatter(ctx.text, { status = state }))
+		ctx.delete(ctx.page)
+		ctx.page = nil
+		ctx.archived = name
+		if stateOf(state).sealed then ctx.seal(name) end
+	end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.actions.archiveCurrent(folder, status)
+--
+-- Archives the page in force (a sibling in a state with `inForce`), if
+-- there is one, as "<name> v<version>" with `status`; the page of the
+-- run gets a link to the copy in `supersedes`, replacing the link to
+-- an earlier copy in `folder`.
+-----------------------------------------------------------------------
+function ITAM.actions.archiveCurrent(folder, status)
+	return function(ctx)
+		local current = inForcePage(ctx)
+		if not current then return end
+		local text = readText(current)
+		local name = folder .. shortOf(current) .. " v" .. versionOf(parseFrontmatter(text))
+		putArchive(ctx, name, ITAM.setFrontmatter(text, { status = status }))
+		ctx.delete(current)
+		if stateOf(status).sealed then ctx.seal(name) end
+		if ctx.page then
+			local links = {}
+			for _, link in ipairs(ITAM.list(ctx.fm.supersedes)) do
+				local target = ITAM.unlink(link)
+				if not (type(target) == "string" and string.sub(target, 1, #folder) == folder) then
+					table.insert(links, link)
+				end
+			end
+			table.insert(links, "[[" .. name .. "]]")
+			ctx.setFrontmatter(ctx.page, { supersedes = links })
+		end
+	end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.actions.moveTo(folder)
+--
+-- Moves the page to `folder`, keeping the last part of its name. A
+-- page of that name with another text is an error.
+-----------------------------------------------------------------------
+function ITAM.actions.moveTo(folder)
+	return function(ctx)
+		local target = folder .. shortOf(ctx.page)
+		if target == ctx.page then return end
+		local text = ctx.read(ctx.page)
+		local existing = readText(target)
+		if existing and normalise(existing) ~= normalise(text) then
+			error("cannot move to " .. target .. ": a page of that name exists")
+		end
+		if not existing then ctx.write(target, text) end
+		ctx.delete(ctx.page)
+		ctx.moved = { from = ctx.page, to = target }
+		ctx.page = target
+	end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.actions.copyToDraft(folder)
+--
+-- Copies the page to `folder` (the page in force stays), without
+-- votes; the copy is the page of the run from now on
+-----------------------------------------------------------------------
+function ITAM.actions.copyToDraft(folder)
+	return function(ctx)
+		local target = folder .. shortOf(ctx.page)
+		if readText(target) then error("there is a page " .. target .. " already") end
+		ctx.write(target, ITAM.setFrontmatter(ctx.text, { status = ctx.to }, { "approvals" }))
+		ctx.page = target
+	end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.actions.newVersion
+--
+-- Raises the version by one and clears the votes. When the page of the
+-- run is gone (archiveSelf) the new draft is created where it was, with
+-- the text the run started from and the state the transition goes to.
+-----------------------------------------------------------------------
+function ITAM.actions.newVersion(ctx)
+	if ctx.page then
+		ctx.setFrontmatter(ctx.page, { version = versionOf(ctx.fm) + 1 }, { "approvals" })
+	else
+		local fm = parseFrontmatter(ctx.startText)
+		ctx.write(ctx.original, ITAM.setFrontmatter(ctx.startText,
+			{ status = ctx.to, version = versionOf(fm) + 1 }, { "approvals" }))
+		ctx.page = ctx.original
+	end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.actions.inform
+--
+-- Replaces `recipients` by the people to inform: `informed` of the
+-- page, else dr.informed of the configuration; none removes it
+-----------------------------------------------------------------------
+function ITAM.actions.inform(ctx)
+	local list = identities(ctx.fm.informed)
+	if #list == 0 then list = identities(ctx.config.dr.informed) end
+	local names = {}
+	for _, name in ipairs(list) do table.insert(names, "@" .. name) end
+	if #names == 0 then names = nil end
+	ctx.setFrontmatter(ctx.page, { recipients = names }, { "recipients" })
+end
+
+-----------------------------------------------------------------------
+-- ITAM.actions.relink
+--
+-- After a move: links to the old name in the dependsOn, related and
+-- supersedes of the other decisions now point to the new one; a sealed
+-- page that is changed this way is sealed again
+-----------------------------------------------------------------------
+function ITAM.actions.relink(ctx)
+	if not ctx.moved then return end
+	local from, to = ctx.moved.from, ctx.moved.to
+	local seals = readSeals().pages
+	for _, page in ipairs(ITAM.pages("dr")) do
+		local changes = {}
+		for _, field in ipairs({ "dependsOn", "related", "supersedes" }) do
+			local list, hit = {}, false
+			for _, link in ipairs(ITAM.list(page[field])) do
+				if ITAM.unlink(link) == from then
+					hit = true
+					table.insert(list, "[[" .. to .. "]]")
+				else
+					table.insert(list, link)
+				end
+			end
+			if hit then changes[field] = list end
+		end
+		if next(changes) ~= nil and page.name ~= from then
+			ctx.setFrontmatter(page.name, changes)
+			if seals[page.name] then ctx.seal(page.name) end
+		end
+	end
+end
+
+-----------------------------------------------------------------------
+-- The engine
+-----------------------------------------------------------------------
+
+local CHANGED = "ITAM: the page changed while the run started"
+
+-----------------------------------------------------------------------
+-- beforeWrite(run, name)
+--
+-- Called before every write of a run. The first one re-reads the page
+-- the run started from and compares it with the hash it started from:
+-- a page that changed since stops the attempt (CHANGED). It then opens
+-- the journal in the seals page, before anything is written.
+-----------------------------------------------------------------------
+local function beforeWrite(run)
+	if run.wrote then return end
+	if run.opts.beforeFirstWrite and not run.hooked then
+		run.hooked = true
+		run.opts.beforeFirstWrite()
+	end
+	local now = readText(run.page0)
+	if now == nil or sha(now) ~= run.startHash then error(CHANGED) end
+	run.wrote = true
+	local data = readSeals()
+	data.journal = { run = run.id, entries = {} }
+	writeSeals(data)
+end
+
+-----------------------------------------------------------------------
+-- journalPage(run, name)
+--
+-- Records what a page holds now (its text, or that it does not exist)
+-----------------------------------------------------------------------
+local function journalPage(run, name)
+	local old = readText(name)
+	local data = readSeals()
+	table.insert(data.journal.entries, { kind = "page", name = name, existed = old ~= nil, old = old })
+	writeSeals(data)
+end
+
+-----------------------------------------------------------------------
+-- makeCtx(run, transition)
+--
+-- The context of a transition: page, text, fm, from, to, transition,
+-- me, config, the helpers read, write, delete, seal, unseal,
+-- setFrontmatter, and refresh (re-reads page, text and fm)
+-----------------------------------------------------------------------
+local function makeCtx(run, transition)
+	local ctx = {
+		original = run.page0, page = run.page, startText = run.startText,
+		from = transition.from, to = transition.to, transition = transition,
+		me = run.me, config = ITAM.config(),
+	}
+	function ctx.read(name)
+		return readText(name or ctx.page)
+	end
+	function ctx.refresh()
+		ctx.text = ctx.page and readText(ctx.page) or ""
+		ctx.fm = parseFrontmatter(ctx.text)
+	end
+	function ctx.write(name, text)
+		beforeWrite(run)
+		journalPage(run, name)
+		writeText(name, text)
+	end
+	function ctx.delete(name)
+		beforeWrite(run)
+		journalPage(run, name)
+		removePage(name)
+		if readSeals().pages[name] then setSeal(run, name, nil) end
+	end
+	function ctx.seal(name)
+		beforeWrite(run)
+		doSeal(run, name, ctx.me)
+	end
+	function ctx.unseal(name)
+		beforeWrite(run)
+		if readSeals().pages[name] then setSeal(run, name, nil) end
+	end
+	function ctx.setFrontmatter(name, changes, removed)
+		local text = readText(name)
+		if not text then error("cannot change " .. name .. ": the page does not exist") end
+		ctx.write(name, ITAM.setFrontmatter(text, changes, removed))
+		if name == ctx.page then ctx.refresh() end
+	end
+	ctx.refresh()
+	return ctx
+end
+
+-----------------------------------------------------------------------
+-- holds(ctx, conditions)
+--
+-- Whether every condition holds; the reason of the first that does not
+-----------------------------------------------------------------------
+local function holds(ctx, conditions)
+	for _, condition in ipairs(conditions or {}) do
+		ctx.refresh()
+		local ok, reason = condition(ctx)
+		if not ok then return false, reason or "a condition does not hold" end
+	end
+	return true
+end
+
+-----------------------------------------------------------------------
+-- perform(run, transition)
+--
+-- Runs the actions of a transition, then sets the status to its target
+-- (unless an action did) and seals or unseals the page as the target
+-- state says. Errors propagate.
+-----------------------------------------------------------------------
+local function perform(run, transition)
+	local ctx = makeCtx(run, transition)
+	for _, action in ipairs(transition.actions or {}) do
+		ctx.refresh()
+		action(ctx)
+	end
+	if transition.to ~= nil and ctx.page then
+		if transition.to ~= transition.from and readText(ctx.page) ~= nil then
+			local fm = parseFrontmatter(readText(ctx.page))
+			if fm.status ~= transition.to then ctx.setFrontmatter(ctx.page, { status = transition.to }) end
+		end
+		if stateOf(transition.to).sealed then ctx.seal(ctx.page) else ctx.unseal(ctx.page) end
+	end
+	run.page = ctx.page
+	run.state = transition.to
+	run.steps = run.steps or {}
+	table.insert(run.steps, transition.name)
+end
+
+-----------------------------------------------------------------------
+-- attempt(run, transition)
+--
+-- One attempt of a run: the manual transition, then the automatic ones.
+--
+-- Returns: "ok", "refused" with the reason, "changed", or "failed" with
+-- the error; a failure rewinds the journal first
+-----------------------------------------------------------------------
+local function attempt(run, transition)
+	local ctx = makeCtx(run, transition)
+	local ok, reason = holds(ctx, transition.when)
+	if not ok then return "refused", reason end
+	local ran, err = pcall(function()
+		perform(run, transition)
+		while run.state ~= nil and run.page ~= nil do
+			local fired = nil
+			for _, candidate in ipairs(active.transitions) do
+				if fired == nil and candidate.auto and candidate.from == run.state then
+					local autoCtx = makeCtx(run, candidate)
+					if holds(autoCtx, candidate.when) then fired = candidate end
+				end
+			end
+			if not fired then break end
+			if fired.to ~= nil and run.entered[fired.to] then
+				error("the automatic transition " .. fired.name .. " would enter " .. fired.to .. " a second time")
+			end
+			if fired.to ~= nil then run.entered[fired.to] = true end
+			perform(run, fired)
+		end
+	end)
+	if ran then
+		if run.wrote then
+			local data = readSeals()
+			data.journal = nil
+			writeSeals(data)
+		end
+		return "ok"
+	end
+	local message = tostring(err)
+	if run.wrote then ITAM.rewind() end
+	if string.find(message, CHANGED, 1, true) then return "changed" end
+	return "failed", message
+end
+
+-----------------------------------------------------------------------
+-- ITAM.available(name)
+--
+-- The manual transitions from the state of a page, for the bar and the
+-- commands: a list of { name, to, ok, reason }; `ok` false with the
+-- reason of the first condition that does not hold. Nothing is written.
+-----------------------------------------------------------------------
+function ITAM.available(name, opts)
+	opts = opts or {}
+	local list = {}
+	if not active then return list end
+	local text = readText(name)
+	if not text then return list end
+	local state = parseFrontmatter(text).status
+	local run = { page0 = name, page = name, startText = text, me = opts.me or identity.own(), opts = {}, entered = {} }
+	for _, t in ipairs(active.transitions) do
+		if not t.auto and t.from == state then
+			local ctx = makeCtx(run, t)
+			local ok, reason = holds(ctx, t.when)
+			table.insert(list, { name = t.name, to = t.to, ok = ok, reason = reason })
+		end
+	end
+	return list
+end
+
+-----------------------------------------------------------------------
+-- ITAM.run(name, transitionName, opts)
+--
+-- Runs a manual transition of the workflow on a page and the automatic
+-- ones that follow. opts.me overrides identity.own() and
+-- opts.beforeFirstWrite is called once before the first write (both for
+-- the tests).
+--
+-- A condition that does not hold refuses the run before anything is
+-- written; a failing action rewinds everything the run wrote; a page
+-- that changed between the read and the first write makes the run
+-- start once more on the new text, then give up.
+--
+-- Returns: true and the names of the transitions that ran, or false
+-- and the reason
+-----------------------------------------------------------------------
+function ITAM.run(name, transitionName, opts)
+	if not active then return false, "no workflow is in use" end
+	opts = opts or {}
+	if ITAM.running then return false, "another run is going" end
+	ITAM.running = true
+	local result, detail
+	for round = 1, 2 do
+		local text = readText(name)
+		if not text then
+			result, detail = "refused", "the page " .. name .. " does not exist"
+			break
+		end
+		local state = parseFrontmatter(text).status
+		local transition = nil
+		for _, t in ipairs(active.transitions) do
+			if transition == nil and not t.auto and t.name == transitionName and t.from == state then transition = t end
+		end
+		if not transition then
+			result, detail = "refused", transitionName .. " is not available in state " .. tostring(state)
+			break
+		end
+		local run = {
+			id = tostring(os.time()), page0 = name, page = name, startText = text, startHash = sha(text),
+			me = opts.me or identity.own(), opts = opts, wrote = false, state = state, entered = { [state] = true },
+		}
+		local ok, pcalled, reason = pcall(attempt, run, transition)
+		if not ok then
+			result, detail = "failed", tostring(pcalled)
+			break
+		end
+		result, detail = pcalled, reason
+		if result == "ok" then detail = run.steps end
+		if result ~= "changed" then break end
+	end
+	ITAM.running = false
+	if result == "ok" then return true, detail end
+	if result == "changed" then return false, "the page changed while the transition ran; try again" end
+	return false, detail
+end
+
+-----------------------------------------------------------------------
+-- ITAM.workflows.default
+--
+-- The lifecycle of a decision: draft -> proposed (approval by the
+-- deciders, one vote each) -> accepted; a request for changes sends it
+-- back to a new version of the draft, a rejection archives it.
+-- Enable it with `workflow = "default"` under `itam.dr` (or, where the
+-- configuration is evaluated after the library, ITAM.workflows.default).
+-----------------------------------------------------------------------
+local cond, act = ITAM.cond, ITAM.actions
+ITAM.workflows.default = {
+	states = {
+		draft      = { dot = "🟤" },
+		proposed   = { dot = "🟡", active = true, sealed = true },
+		accepted   = { dot = "🟢", active = true, sealed = true, inForce = true },
+		superseded = { dot = "⚪", sealed = true },
+		rejected   = { dot = "🔴", sealed = true },
+		deprecated = { dot = "🟠", sealed = true },
+	},
+	transitions = {
+		{ name = "submit", from = "draft", to = "proposed",
+			when = { cond.isOwnerOrDecider, cond.hasDeciders }, actions = { act.assignId, act.requestVotes } },
+		{ name = "approve", from = "proposed", to = "proposed",
+			when = { cond.isDecider, cond.notYetVoted }, actions = { act.vote("approve") } },
+		{ name = "requestChanges", from = "proposed", to = "proposed",
+			when = { cond.isDecider, cond.notYetVoted }, actions = { act.vote("changes") } },
+		{ name = "reject", from = "proposed", to = "proposed",
+			when = { cond.isDecider, cond.notYetVoted }, actions = { act.vote("reject") } },
+		{ name = "rejectedFirst", from = "proposed", to = nil, auto = true,
+			when = { cond.anyVote("reject"), cond.noPageInForce }, actions = { act.deleteDraft { rounds = false } } },
+		{ name = "rejected", from = "proposed", to = "rejected", auto = true,
+			when = { cond.anyVote("reject") }, actions = { act.archiveSelf("Decision/Archive/") } },
+		{ name = "toDraft", from = "proposed", to = "draft", auto = true,
+			when = { cond.anyVote("changes") }, actions = { act.archiveSelf("Decision/Archive/", "rejected"), act.newVersion } },
+		{ name = "accept", from = "proposed", to = "accepted", auto = true,
+			when = { cond.quorum("approve") },
+			actions = { act.archiveCurrent("Decision/Archive/", "superseded"), act.moveTo("Decision/Approved/"), act.inform } },
+		{ name = "modify", from = "accepted", to = "draft",
+			when = { cond.isOwnerOrDecider, cond.noOpenDraft }, actions = { act.copyToDraft("Decision/Drafts/"), act.newVersion } },
+		{ name = "retire", from = "accepted", to = "deprecated",
+			when = { cond.isOwnerOrDecider, cond.noOpenDraft }, actions = { act.moveTo("Decision/Archive/"), act.relink } },
+	},
+}
+
+-- The configured workflow takes over before decisions.lua builds the schema
+ITAM.useWorkflow(ITAM.config().dr.workflow)
+if #ITAM.workflowCheck.errors > 0 then
+	print("ITAM: the workflow is refused: " .. table.concat(ITAM.workflowCheck.errors, "; "))
+end
