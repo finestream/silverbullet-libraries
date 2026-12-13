@@ -119,6 +119,7 @@ end
 function ITAM.bar.invoke(name, transitionName)
 	local was = busy
 	busy = true
+	local wasOpen = ITAM.io.open() == name
 	local ok, why, page = ITAM.run(name, transitionName)
 	busy = was
 	if not ok then
@@ -126,7 +127,8 @@ function ITAM.bar.invoke(name, transitionName)
 		return false, why
 	end
 	notify("ITAM: " .. transitionName .. " done", "info")
-	if page and page ~= name and ITAM.io.open() == name then ITAM.bar.go(page) end
+	-- the run may have sent the editor away from a page it deleted (workflow.lua, ITAM.leave)
+	if page and wasOpen and ITAM.io.open() ~= page then ITAM.bar.go(page) end
 	return true
 end
 
@@ -400,9 +402,15 @@ if ITAM.workflow() then
 	-- reported, the commands and the question keep working.
 	local defined, err = pcall(function()
 		view.define {
-			name = "ITAM Decision Bar",
-			dock = "page-top",
-			render = function() return ITAM.bar.render(ITAM.io.open()) end,
+			name = "itam.decisionBar", title = "Decision",
+			dock = "page-top", supportedDocks = { "page-top" },
+			defaultOpen = true, refreshOnOpen = true,
+			refreshOn = { "navigate", "itam:refresh" },
+			content = function()
+				local page = editor.getCurrentPage()
+				if not page or not ITAM.bar.model(page) then return "" end
+				return widget.new { html = ITAM.bar.render(page), display = "block" }
+			end,
 		}
 	end)
 	if not defined then print("ITAM: the decision bar is not defined: " .. tostring(err)) end

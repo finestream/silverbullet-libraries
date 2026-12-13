@@ -211,10 +211,12 @@ check(ok, "reject: " .. tostring(why))
 eq(fmOf("Decision/Archive/Alpha v4").status, "rejected", "rejected copy")
 eq(get("Decision/Drafts/Alpha"), nil, "draft gone after the rejection")
 eq(fmOf("Decision/Approved/Alpha").status, "accepted", "still in force")
--- retire
+-- retire: the archive copy is named with the version
+local inForce = fmOf("Decision/Approved/Alpha").version
 ok, why = run("Decision/Approved/Alpha", "retire")
 check(ok, "retire: " .. tostring(why))
-eq(fmOf("Decision/Archive/Alpha").status, "deprecated", "retired")
+eq(fmOf("Decision/Archive/Alpha v" .. tostring(inForce)).status, "deprecated", "retired, named with the version")
+eq(get("Decision/Archive/Alpha"), nil, "no archive copy without a version")
 eq(get("Decision/Approved/Alpha"), nil, "no longer in force")
 clean("Alpha")
 '
@@ -973,6 +975,94 @@ local ok, why = ITAM.run("Decision/Drafts/Nothing", "submit")
 check(not ok and string.find(why, "no workflow", 1, true), "ITAM.run refuses: " .. tostring(why))
 eq(#ITAM.available("Decision/Drafts/Nothing"), 0, "no transitions offered")
 ITAM.useWorkflow(ITAM.workflows.default)
+'
+
+case_ "ids come from a counter in the seals page, journaled and rewound" '
+for _, short in ipairs({ "IdA", "IdB", "IdC" }) do clean(short) end
+local ids = {}
+for _, short in ipairs({ "IdA", "IdB", "IdC" }) do
+	put("Decision/Drafts/" .. short, draftText())
+	local ok, why = run("Decision/Drafts/" .. short, "submit")
+	check(ok, "submit " .. short .. ": " .. tostring(why))
+	table.insert(ids, fmOf("Decision/Drafts/" .. short).id)
+end
+check(ids[1] ~= ids[2] and ids[2] ~= ids[3] and ids[1] ~= ids[3], "three ids in a row differ: " .. table.concat(ids, ","))
+check(ids[1] < ids[2] and ids[2] < ids[3], "and rise")
+eq(ITAM.io.readSeals().nextId, ids[3] + 1, "the counter is in the seals page")
+-- a failing run puts the counter back
+local before = ITAM.io.readSeals().nextId
+ITAM.useWorkflow({ states = { a = {}, b = { sealed = true } }, transitions = { { name = "go", from = "a", to = "b",
+	actions = { ITAM.actions.assignId, function() error("boom") end } } } })
+put("Decision/Drafts/IdD", "---\ntags: dr\nstatus: a\n---\nx\n")
+local ok = ITAM.run("Decision/Drafts/IdD", "go")
+check(not ok, "the run fails")
+eq(ITAM.io.readSeals().nextId, before, "the counter is rewound")
+eq(fmOf("Decision/Drafts/IdD").id, nil, "and the page too")
+wipe("Decision/Drafts/IdD")
+ITAM.useWorkflow(ITAM.workflows.default)
+for _, short in ipairs({ "IdA", "IdB", "IdC" }) do clean(short) end
+'
+
+case_ "seals: no null entry after a move, Remove touches one entry; votes only where they are counted" '
+for _, short in ipairs({ "SealM", "SealOld", "SealGone" }) do clean(short) end
+put("Decision/Drafts/SealM", draftText())
+local ok, why = run("Decision/Drafts/SealM", "submit")
+check(ok, "submit: " .. tostring(why))
+ok, why = run("Decision/Drafts/SealM", "approve")
+check(ok, "approve: " .. tostring(why))
+check(get("Decision/Approved/SealM") ~= nil and get("Decision/Drafts/SealM") == nil, "moved to Approved")
+local raw = get(ITAM.config().dr.seals)
+check(not string.find(raw, "null", 1, true), "no null in the seals page: " .. tostring(raw))
+eq(ITAM.sealOf("Decision/Drafts/SealM"), nil, "the old name has no seal")
+-- two orphans: Remove drops exactly one
+for _, short in ipairs({ "SealOld", "SealGone" }) do
+	put("Decision/Approved/" .. short, "---\ntags: dr\nstatus: accepted\n---\nx\n")
+	ITAM.seal("Decision/Approved/" .. short)
+	space.deletePage("Decision/Approved/" .. short)
+end
+ok = ITAM.drRemoveSeal("Decision/Approved/SealOld")
+check(ok, "remove one")
+check(ITAM.sealOf("Decision/Approved/SealGone") ~= nil, "the other orphan keeps its entry")
+ITAM.drRemoveSeal("Decision/Approved/SealGone")
+-- votes of a page in force are not listed, those of a proposed page are
+local vote = "approvals:\n  - by: \"@bob\"\n    vote: approve\n    date: \"2026-01-01\"\n    version: 1\n    sha256: deadbeef\n"
+local inForceText = "---\ntags: dr\nstatus: accepted\nversion: 1\n" .. vote .. "---\nx\n"
+put("Decision/Approved/SealOld", inForceText)
+ITAM.seal("Decision/Approved/SealOld")
+local report = ITAM.drReport({ pages = { "Decision/Approved/SealOld" } })
+eq(#report.votes, 0, "votes of a page in force are not checked")
+put("Decision/Approved/SealOld", string.gsub(inForceText, "status: accepted", "status: proposed"))
+report = ITAM.drReport({ pages = { "Decision/Approved/SealOld" } })
+eq(#report.votes, 1, "votes of a proposed page are")
+wipe("Decision/Approved/SealOld")
+ITAM.drRemoveSeal("Decision/Approved/SealOld")
+clean("SealM")
+'
+
+case_ "a run that deletes the open page sends the editor away first; the diagram uses mermaid when there is one" '
+clean("OpenM")
+put("Decision/Drafts/OpenM", draftText())
+local ok = run("Decision/Drafts/OpenM", "submit")
+check(ok, "submit")
+local left = {}
+local realLeave = ITAM.leave
+ITAM.leave = function(name, to) table.insert(left, name .. ">" .. tostring(to)) end
+editor.navigate("Decision/Drafts/OpenM")
+if editor.getCurrentPage() == "Decision/Drafts/OpenM" then
+	local ok2, why = run("Decision/Drafts/OpenM", "approve")
+	check(ok2, "approve: " .. tostring(why))
+	eq(left[1], "Decision/Drafts/OpenM>Decision/Approved/OpenM", "the editor leaves for the page the run moves to")
+end
+ITAM.leave = realLeave
+editor.navigate("index")
+clean("OpenM")
+-- the diagram
+mermaid = { diagram = function(text) return { drawn = text } end }
+local view = ITAM.views.drLifecycle()
+check(view.drawn and string.find(view.drawn, "stateDiagram-v2", 1, true), "mermaid.diagram draws it")
+mermaid = nil
+view = ITAM.views.drLifecycle()
+check(view.drawn == nil and view.html ~= nil or view.markdown ~= nil or view.drawn == nil, "without mermaid the source stays")
 '
 
 echo

@@ -89,8 +89,18 @@ function ITAM.drReport(opts)
 					table.insert(report.changed, { page = name, state = state })
 				end
 			end
+			-- votes count only where a transition counts them: a page in force or archived has changed since
+			local voting = false
+			for _, t in ipairs(workflow.transitions) do
+				if t.from == state then
+					for _, condition in ipairs(t.when or {}) do
+						local info = ITAM.io.info(condition)
+						if info and info.votes then voting = true end
+					end
+				end
+			end
 			local version, hash = ITAM.io.version(fm), ITAM.io.contentHash(text)
-			for _, vote in ipairs(ITAM.list(fm.approvals)) do
+			for _, vote in ipairs(voting and ITAM.list(fm.approvals) or {}) do
 				if type(vote) == "table" and not (vote.version == version and vote.sha256 == hash) then
 					table.insert(report.votes, { page = name, by = tostring(vote.by), vote = tostring(vote.vote),
 						version = vote.version })
@@ -354,6 +364,12 @@ function ITAM.views.drLifecycle(wf)
 		return widget.markdownBlock("*No workflow is configured (`dr.workflow` under the `itam` key).*")
 	end
 	local text, check = ITAM.drLifecycleText(wf)
+	-- with a Mermaid library installed (a global `mermaid` with `diagram`) the diagram is drawn: it renders
+	-- blocks written in a page, not one inside the markdown of a widget. The check is on the detection page.
+	if text and type(mermaid) == "table" and type(mermaid.diagram) == "function" then
+		local drawn, widgetOrErr = pcall(mermaid.diagram, text)
+		if drawn and widgetOrErr then return widgetOrErr end
+	end
 	local out = {}
 	if not text then
 		table.insert(out, "**The workflow is refused**\n")

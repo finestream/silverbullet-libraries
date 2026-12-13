@@ -358,8 +358,10 @@ transitions from that state), conditions by their name with their role
 (`quorum(approve, deciders)`, `isIn(security)`), the end for a transition with
 `to = nil`, a note on a state that only an action reaches (`superseded` through
 `archiveCurrent`), and a state nothing reaches highlighted as a problem. It
-renders where a Mermaid library is installed and reads as source where it is not;
-ITAM depends on neither. The text is `ITAM.drLifecycleText(workflow)`.
+renders where a Mermaid library is installed (a global `mermaid` with a
+`diagram` function: the view then returns `mermaid.diagram(text)`, and the
+configuration check is left to the detection page) and reads as source where it
+is not; ITAM depends on neither. The text is `ITAM.drLifecycleText(workflow)`.
 
 #### what waits for you
 
@@ -392,7 +394,8 @@ version and starts the next draft (`version` + 1), and when every decider has
 approved the page in force is archived as `superseded`, the page moves to
 `Decision/Approved/` as `accepted` and `recipients` become the `informed`
 people, who **Acknowledge**. A decision in force is never edited: **modify**
-copies it to a new draft, **retire** moves it to `Decision/Archive/`. The first
+copies it to a new draft, **retire** moves it to `Decision/Archive/` as `<name> v<version>` (`moveTo(folder, true)`, the
+naming of every archive copy). The first
 change to a sealed page asks what to do (see the bar above); the detection page
 shows what changed anyway.
 
