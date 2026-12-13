@@ -221,6 +221,42 @@ function Kanboard.views.node(tag, attributes, text)
 end
 
 -----------------------------------------------------------------------
+-- Kanboard.views.setClass(node, name, on)
+--
+-- Adds the CSS class `name` to a DOM node when `on` holds, removes it
+-- otherwise.
+-----------------------------------------------------------------------
+function Kanboard.views.setClass(node, name, on)
+	if on then
+		node.classList.add(name)
+	else
+		node.classList.remove(name)
+	end
+end
+
+-----------------------------------------------------------------------
+-- Kanboard.views.button(label, onclick, extraClass, title)
+--
+-- Builds a button of the task table: the class kanboard-tasks-button,
+-- plus extraClass and a title when given.
+--
+-- Returns:
+--   DOM node
+-----------------------------------------------------------------------
+function Kanboard.views.button(label, onclick, extraClass, title)
+	local class = "kanboard-tasks-button"
+	if extraClass then
+		class = class .. " " .. extraClass
+	end
+	return Kanboard.views.node("button", {
+		type = "button",
+		class = class,
+		title = title,
+		onclick = onclick
+	}, label)
+end
+
+-----------------------------------------------------------------------
 -- Kanboard.views.taskLink(id)
 --
 -- Links a Kanboard task as markdown: [15](https://host/task/15).
@@ -500,6 +536,87 @@ function Kanboard.views.funnel()
 end
 
 -----------------------------------------------------------------------
+-- Kanboard.views.numberKeys(records, column)
+--
+-- Makes the sort keys of a column numbers when every key it has is a
+-- number once shown (records without a key in that column are left
+-- out), so that 10 sorts after 9.
+-----------------------------------------------------------------------
+function Kanboard.views.numberKeys(records, column)
+	for _, record in ipairs(records) do
+		if record.keys[column] ~= nil and tonumber(record.values[column]) == nil then
+			return
+		end
+	end
+	for _, record in ipairs(records) do
+		if record.keys[column] ~= nil then
+			record.keys[column] = tonumber(record.values[column])
+		end
+	end
+end
+
+-----------------------------------------------------------------------
+-- Kanboard.views.record(task, index, attributes, pages)
+--
+-- One row of the task table as data: what each column shows (values,
+-- also what the filters and the search compare) and what it sorts by
+-- (keys). The state column (1) is filled in when the row is painted.
+--
+-- input: task:       a row as the page passed it (a table)
+--        index:      its position among the rows
+--        attributes: the attribute columns (Kanboard.views.columns)
+--        pages:      pageId -> page name (Kanboard.views.pagesById)
+-----------------------------------------------------------------------
+function Kanboard.views.record(task, index, attributes, pages)
+	local record = { task = task, index = index, values = {}, keys = {} }
+	record.state = task.state
+	if type(record.state) ~= "string" then
+		record.state = " "
+	end
+	record.done = task.done == true or record.state == "x" or record.state == "X"
+	record.name = tostring(task.name or task.text or "")
+	record.values[2] = record.name
+	record.keys[2] = record.name:lower()
+
+	local sentFrom = nil
+	if task.pageId ~= nil then
+		sentFrom = pages[tostring(task.pageId)]
+	end
+	if sentFrom ~= nil then
+		record.pageRef = sentFrom
+		record.pageName = sentFrom
+	elseif type(task.page) == "string" and task.page ~= "" then
+		record.pageName = task.page
+		record.pageRef = task.page
+		if tonumber(task.pos) ~= nil then
+			record.pageRef = task.page .. "@" .. tostring(tonumber(task.pos))
+		end
+	end
+	if record.pageName ~= nil then
+		record.values[3] = record.pageName:match("([^/]+)$") or record.pageName
+		record.keys[3] = record.values[3]:lower()
+	else
+		record.values[3] = ""
+	end
+
+	for offset, attribute in ipairs(attributes) do
+		local shown = Kanboard.views.format(task[attribute.key], attribute.format,
+			task[attribute.key .. "Raw"])
+		if shown == nil or shown == "" then
+			record.values[3 + offset] = ""
+		else
+			record.values[3 + offset] = shown
+			if attribute.format == "string" or type(task[attribute.key]) == "table" then
+				record.keys[3 + offset] = shown:lower()
+			else
+				record.keys[3 + offset] = tostring(task[attribute.key])
+			end
+		end
+	end
+	return record
+end
+
+-----------------------------------------------------------------------
 -- Kanboard.views.tasks(rows, columns)
 --
 -- Renders tasks as a table: a button to mark a task done or open, the
@@ -568,51 +685,7 @@ function Kanboard.views.tasks(rows, columns)
 	local signature = {}
 	for index, task in ipairs(rows) do
 		if type(task) == "table" then
-			local record = { task = task, index = index, values = {}, keys = {} }
-			record.state = task.state
-			if type(record.state) ~= "string" then
-				record.state = " "
-			end
-			record.done = task.done == true or record.state == "x" or record.state == "X"
-			record.name = tostring(task.name or task.text or "")
-			record.values[2] = record.name
-			record.keys[2] = record.name:lower()
-
-			local sentFrom = nil
-			if task.pageId ~= nil then
-				sentFrom = pages[tostring(task.pageId)]
-			end
-			if sentFrom ~= nil then
-				record.pageRef = sentFrom
-				record.pageName = sentFrom
-			elseif type(task.page) == "string" and task.page ~= "" then
-				record.pageName = task.page
-				record.pageRef = task.page
-				if tonumber(task.pos) ~= nil then
-					record.pageRef = task.page .. "@" .. tostring(tonumber(task.pos))
-				end
-			end
-			if record.pageName ~= nil then
-				record.values[3] = record.pageName:match("([^/]+)$") or record.pageName
-				record.keys[3] = record.values[3]:lower()
-			else
-				record.values[3] = ""
-			end
-
-			for offset, attribute in ipairs(attributes) do
-				local shown = Kanboard.views.format(task[attribute.key], attribute.format,
-					task[attribute.key .. "Raw"])
-				if shown == nil or shown == "" then
-					record.values[3 + offset] = ""
-				else
-					record.values[3 + offset] = shown
-					if attribute.format == "string" or type(task[attribute.key]) == "table" then
-						record.keys[3 + offset] = shown:lower()
-					else
-						record.keys[3 + offset] = tostring(task[attribute.key])
-					end
-				end
-			end
+			local record = Kanboard.views.record(task, index, attributes, pages)
 			table.insert(records, record)
 			table.insert(signature, tostring(task.ref or task.kbId or record.name))
 		end
@@ -620,19 +693,7 @@ function Kanboard.views.tasks(rows, columns)
 
 	-- A column whose values are all numbers sorts as numbers.
 	for column = 4, #heads do
-		local numeric = true
-		for _, record in ipairs(records) do
-			if record.keys[column] ~= nil and tonumber(record.values[column]) == nil then
-				numeric = false
-			end
-		end
-		if numeric then
-			for _, record in ipairs(records) do
-				if record.keys[column] ~= nil then
-					record.keys[column] = tonumber(record.values[column])
-				end
-			end
-		end
+		Kanboard.views.numberKeys(records, column)
 	end
 
 	local key = tostring(editor.getCurrentPage()) .. "|" .. table.concat(columnKeys, ",") ..
@@ -670,19 +731,16 @@ function Kanboard.views.tasks(rows, columns)
 
 	-- What a record shows in the state column, and how it sorts there.
 	local function paint(record)
+		Kanboard.views.setClass(record.node, "kanboard-tasks-done", record.done)
 		if record.done then
 			record.values[1] = "Done"
 			record.keys[1] = 1
-			record.node.classList.add("kanboard-tasks-done")
+			record.button.textContent = doneText
+			record.button.title = "Done. Click to reopen."
 		else
 			record.values[1] = "Open"
 			record.keys[1] = 0
-			record.node.classList.remove("kanboard-tasks-done")
-		end
-		record.button.textContent = record.done and doneText or openText
-		if record.done then
-			record.button.title = "Done. Click to reopen."
-		else
+			record.button.textContent = openText
 			record.button.title = "Open. Click to mark done."
 		end
 		local parts = {}
@@ -710,11 +768,7 @@ function Kanboard.views.tasks(rows, columns)
 			if visible then
 				shown = shown + 1
 				record.node.style.display = ""
-				if shown % 2 == 0 then
-					record.node.classList.add("kanboard-tasks-even")
-				else
-					record.node.classList.remove("kanboard-tasks-even")
-				end
+				Kanboard.views.setClass(record.node, "kanboard-tasks-even", shown % 2 == 0)
 			else
 				record.node.style.display = "none"
 			end
@@ -740,11 +794,7 @@ function Kanboard.views.tasks(rows, columns)
 			for _, _ in pairs(state.excluded[column] or {}) do
 				active = true
 			end
-			if active then
-				button.classList.add("kanboard-tasks-active")
-			else
-				button.classList.remove("kanboard-tasks-active")
-			end
+			Kanboard.views.setClass(button, "kanboard-tasks-active", active)
 		end
 	end
 
@@ -859,21 +909,9 @@ function Kanboard.views.tasks(rows, columns)
 			state.excluded[column] = excluded
 			apply()
 		end
-		panel.appendChild(node("button", {
-			type = "button",
-			class = "kanboard-tasks-button",
-			onclick = function() setAll(true) end
-		}, "All"))
-		panel.appendChild(node("button", {
-			type = "button",
-			class = "kanboard-tasks-button",
-			onclick = function() setAll(false) end
-		}, "None"))
-		panel.appendChild(node("button", {
-			type = "button",
-			class = "kanboard-tasks-button",
-			onclick = function() showPanel(nil) end
-		}, "Close"))
+		panel.appendChild(Kanboard.views.button("All", function() setAll(true) end))
+		panel.appendChild(Kanboard.views.button("None", function() setAll(false) end))
+		panel.appendChild(Kanboard.views.button("Close", function() showPanel(nil) end))
 	end
 
 	-- The toolbar.
@@ -883,20 +921,15 @@ function Kanboard.views.tasks(rows, columns)
 	end)
 	toolbar.appendChild(searchField)
 	toolbar.appendChild(counter)
-	toolbar.appendChild(node("button", {
-		type = "button",
-		class = "kanboard-tasks-button kanboard-tasks-reset",
-		title = "Reset the search, the sorting and the filters",
-		onclick = function()
-			state.search = ""
-			state.sort = nil
-			state.descending = false
-			state.excluded = {}
-			searchField.value = ""
-			showPanel(nil)
-			order()
-		end
-	}, "Reset"))
+	toolbar.appendChild(Kanboard.views.button("Reset", function()
+		state.search = ""
+		state.sort = nil
+		state.descending = false
+		state.excluded = {}
+		searchField.value = ""
+		showPanel(nil)
+		order()
+	end, "kanboard-tasks-reset", "Reset the search, the sorting and the filters"))
 
 	-- The header.
 	for column, spec in ipairs(heads) do
