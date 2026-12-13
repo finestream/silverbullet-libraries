@@ -247,6 +247,17 @@ a decision in `Decision/Drafts/`, `Decision/Approved/` and `Decision/Archive/`.
   `confirm = "Retire this decision? It leaves force and moves to the archive."`.
   A `confirm` that is not `true`, `false`, a string or a function, or that is on
   an automatic transition, refuses the workflow.
+- A manual transition may be `destructive = true` (the name follows
+  SilverBullet's `editor.confirm(message, { destructive = true })`). It **always**
+  asks: with its `confirm` text when one is set, otherwise with the generic
+  `retire "Offsite backups"?`, also when a `confirm` function returns nil. The
+  picker marks it: the label starts with `⚠`, the transition's option carries the
+  chip `destructive` and is drawn in the danger colour; **Cancel** stays first
+  and highlighted. The bar button has the danger colour too (muted as well when
+  blocked). The help text of the picker is HTML, so ITAM escapes `&`, `<` and `>`
+  in it. The default workflow marks **retire**. A `destructive` that is not a
+  boolean, that is on an automatic transition, or that comes with
+  `confirm = false` refuses the workflow.
 - A condition is `function(ctx) -> ok, reason, info`. The reason says what to
   do, not only what is wrong. `info` is optional: `{ person = true }` means the
   condition is about the person (who they are, what they already did), not about
