@@ -237,12 +237,33 @@ a decision in `Decision/Drafts/`, `Decision/Approved/` and `Decision/Archive/`.
   `function(ctx) -> string|nil` returns it (nil: no question; it gets the `ctx`
   of the conditions and writes nothing), missing or `false` asks nothing. The bar
   and the `ITAM: <transition>` commands ask after the conditions hold (a
-  transition that would be refused is refused with its reason, without a
-  question); Cancel runs nothing and writes nothing. `ITAM.run` and the
-  first-change question never ask. The default workflow asks before **retire**:
+  transition that is not possible is never asked about); the question is a
+  picker (`editor.filterBox`), not SilverBullet's confirm dialog, whose OK button
+  takes Enter: the label is `retire "Offsite backups"?`, the help text the
+  question, and the options are **Cancel** (highlighted, so Enter cancels) and
+  the transition's name. Escape cancels; Cancel runs nothing and writes nothing.
+  `ITAM.run` and the first-change question never ask. The default workflow asks
+  before **retire**:
   `confirm = "Retire this decision? It leaves force and moves to the archive."`.
   A `confirm` that is not `true`, `false`, a string or a function, or that is on
   an automatic transition, refuses the workflow.
+- A condition is `function(ctx) -> ok, reason, info`. The reason says what to
+  do, not only what is wrong. `info` is optional: `{ person = true }` means the
+  condition is about the person (who they are, what they already did), not about
+  the decision (`isOwner`, `isIn`, `isOwnerOr` and `notYetVoted` say so);
+  `{ offer = { name = "Open the draft", page = "Decision/Drafts/X" } }` is
+  something the person can do instead (`noOpenDraft` offers its draft,
+  `noPageInForce` the page in force). The bar evaluates **all** conditions of a
+  manual transition: if a failing one says `person`, the transition is
+  **hidden**, whatever the order (someone who is neither owner nor decider sees
+  no modify or retire, and no vote buttons once they have voted; the progress
+  stays); otherwise it is shown **blocked**: muted, its tooltip the reason, and
+  a click, or the command `ITAM: <transition>`, opens a picker titled
+  `<transition> is not possible yet` with the reason as help text and the offer
+  (highlighted) and **Cancel** as options. A command for a transition that is
+  hidden for the person refuses with its reason in a notification.
+  `ITAM.available(page)` returns `name`, `to`, `ok`, `reason`, `hidden` and
+  `offer`.
 - A vote counts only for the `version` and the text (without `approvals`) it was
   cast on. `version` is a whole number of 1 or more, missing counts as 1.
 - A state has the properties `dot`, `active`, `provisional`, `sealed` and
@@ -299,10 +320,13 @@ With a workflow in use, every `dr` page shows a bar on top (a view with
 since sealed, ✎ not sealed), the votes so far ("2 of 3 voted", counted for the
 role of the quorum/majority/allVoted condition of the state), the people of every
 role the workflow names (so after `resolve` the exact deciders), and one button
-per manual transition. A button of a transition that is refused is disabled and
-shows the reason of the condition as its tooltip. Every manual transition is
-also a command, `ITAM: <transition name>`, which refuses with the reason when it
-is not available on the current page. A transition started from the bar or a
+per manual transition. A transition that is about the person (see the
+conditions above) is not drawn for someone it does not concern; one that is
+not possible yet is drawn muted with the reason as its tooltip, and a click
+offers what to do instead (for **modify** with an open draft: *Open the
+draft*). Every manual transition is also a command, `ITAM: <transition name>`,
+which refuses with the reason when it is hidden for the person and opens the
+same picker when it is blocked. A transition started from the bar or a
 command does not ask the question below; when it ends on another page (a new
 draft, a page moved to another folder) the editor goes there.
 
