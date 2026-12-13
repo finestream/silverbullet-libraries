@@ -594,10 +594,7 @@ space.writePage("Kanboard/907", cachePage(907, os.time()))
 '
 sleep 3
 
-# Shows whether the staleness check of updateCache reads the lastSync of another project (its query
-# `where projectId == projectId` compares the attribute with itself). Reported in the pull request, not
-# fixed; the case runs only with KB_STALENESS=1.
-if [ "${KB_STALENESS:-}" = "1" ]; then
+# The staleness check of updateCache must read the lastSync of the cache page of its own project.
 case_ "updateCache: the staleness check reads the lastSync of its own project" '
 local function run(projectId)
 	local server = kbServer({
@@ -622,7 +619,6 @@ eq(server.count("getTaskTags"), 1, "its entry is written")
 rebuilt = run("906")
 eq(rebuilt, 1, "the stale project 906 is rebuilt")
 '
-fi
 
 case_ "updateCache teardown" '
 pcall(space.deletePage, "Kanboard/906")
