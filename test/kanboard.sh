@@ -585,6 +585,50 @@ eq(space.readPage("Kanboard/905"), "x", "page untouched when the entry cannot be
 space.deletePage("Kanboard/905")
 '
 
+case_ "updateCache setup: two cache pages, one stale and one fresh" '
+local function cachePage(id, lastSync)
+	return "---\npageId: kb-test-" .. id .. "\nprojectId: " .. id .. "\ntags:\n- KanboardManaged\n- meta\nlastSync: " .. lastSync .. "\n---\n\nMade up by test/kanboard.sh.\n"
+end
+space.writePage("Kanboard/906", cachePage(906, 0))
+space.writePage("Kanboard/907", cachePage(907, os.time()))
+'
+sleep 3
+
+# Shows whether the staleness check of updateCache reads the lastSync of another project (its query
+# `where projectId == projectId` compares the attribute with itself). Reported in the pull request, not
+# fixed; the case runs only with KB_STALENESS=1.
+if [ "${KB_STALENESS:-}" = "1" ]; then
+case_ "updateCache: the staleness check reads the lastSync of its own project" '
+local function run(projectId)
+	local server = kbServer({
+		getProjectById = function(p) return { id = p.project_id, name = "P", url = { board = "x" } } end,
+		getColumns = function() return mkReference().columns end,
+		getAllCategories = function() return mkReference().categories end,
+		getAllSwimlanes = function() return mkReference().swimlanes end,
+		getProjectUsers = function() return mkReference().users end,
+		getTaskTags = function() return { "z" } end
+	})
+	local rebuilt = 0
+	local t = mkTask("21", "Staleness task")
+	t.project_id = projectId
+	stubbed({ { net, "proxyFetch", server.fetch }, { Kanboard, "updateAllCaches", function() rebuilt = rebuilt + 1 end } }, function()
+		Kanboard.updateCache(projectId, t)
+	end)
+	return rebuilt, server
+end
+local rebuilt, server = run("907")
+eq(rebuilt, 0, "the fresh project 907 is not rebuilt")
+eq(server.count("getTaskTags"), 1, "its entry is written")
+rebuilt = run("906")
+eq(rebuilt, 1, "the stale project 906 is rebuilt")
+'
+fi
+
+case_ "updateCache teardown" '
+pcall(space.deletePage, "Kanboard/906")
+pcall(space.deletePage, "Kanboard/907")
+'
+
 case_ "pruneCaches, setup: three cache pages" '
 local function cachePage(id)
 	return "---\npageId: kb-test-" .. id .. "\nprojectId: " .. id .. "\ntags:\n- KanboardManaged\n- meta\nlastSync: 0\n---\n\nMade up by test/kanboard.sh.\n"
@@ -904,21 +948,23 @@ local lines = root.querySelectorAll(".kanboard-tasks-body .kanboard-tasks-row")
 eq(lines.length, 7, "seven rows")
 
 local first = lines[1]
-eq(first.querySelector(".kanboard-tasks-task").textContent, "Write the quarterly report", "task text")
+eq(first.querySelector(".kanboard-tasks-task").textContent, "Write the quarterly report (KB)", "task text keeps its Kanboard link")
 eq(first.querySelector(".kanboard-tasks-toggle").textContent, cfg.open, "open button")
 local pageLink = first.querySelector(".kanboard-tasks-page a")
-eq(pageLink.getAttribute("title"), "Kanboard/900", "the page the task is written on")
-check(string.find(pageLink.getAttribute("href"), "./Kanboard/900@", 1, true) == 1, "link to its position")
-eq(pageLink.textContent, "900", "last path segment shown")
+-- the table names the page the task was sent from: the pageId of task 9001 is that of the page index
+eq(pageLink.getAttribute("title"), "index", "the page the task was sent from")
+eq(pageLink.getAttribute("href"), "./index", "link to that page")
+eq(pageLink.textContent, "index", "last path segment shown")
 local cells = first.querySelectorAll(".kanboard-tasks-attribute")
 eq(cells[1].textContent .. "|" .. cells[2].textContent .. "|" .. cells[3].textContent .. "|" .. cells[4].textContent .. "|" .. cells[5].textContent,
 	"Demo project|Work|2026-12-01|Default swimlane|Ready", "attribute cells")
 check(cells[3].classList.contains("kanboard-tasks-date"), "date class")
 
 local renew = lines[2].querySelectorAll(".kanboard-tasks-task a")
-eq(renew.length, 2, "two links in task 9002")
+eq(renew.length, 3, "three links in task 9002: registrar, Gallery, KB")
 eq(renew[1].getAttribute("href") .. "|" .. renew[1].getAttribute("target"), "https://registrar.example.com/renew|_blank", "external link")
 eq(renew[2].getAttribute("href"), "./Gallery", "page link")
+eq(renew[3].getAttribute("href"), "https://kanboard.example.com/task/9002", "the Kanboard link")
 
 local plumber = lines[3].querySelectorAll(".kanboard-tasks-attribute")
 check(plumber[2].classList.contains("kanboard-tasks-empty"), "no category: empty class")
