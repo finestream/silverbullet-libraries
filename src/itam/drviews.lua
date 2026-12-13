@@ -38,15 +38,27 @@ local function drNames(opts)
 end
 
 -----------------------------------------------------------------------
--- keysOf(t)
+-- votingInfos(transition)
 --
--- The keys of a table, sorted
+-- The descriptions (ITAM.io.info) of the conditions of a transition
+-- that count votes
 -----------------------------------------------------------------------
-local function keysOf(t)
-	local keys = {}
-	for key, _ in pairs(t or {}) do table.insert(keys, key) end
-	table.sort(keys)
-	return keys
+local function votingInfos(transition)
+	local infos = {}
+	for _, condition in ipairs(transition.when or {}) do
+		local info = ITAM.io.info(condition)
+		if info and info.votes then table.insert(infos, info) end
+	end
+	return infos
+end
+
+-----------------------------------------------------------------------
+-- addUnique(roles, role)
+--
+-- Adds a role to a list unless it is there
+-----------------------------------------------------------------------
+local function addUnique(roles, role)
+	if not ITAM.io.contains(roles, role) then table.insert(roles, role) end
 end
 
 -----------------------------------------------------------------------
@@ -92,12 +104,7 @@ function ITAM.drReport(opts)
 			-- votes count only where a transition counts them: a page in force or archived has changed since
 			local voting = false
 			for _, t in ipairs(workflow.transitions) do
-				if t.from == state then
-					for _, condition in ipairs(t.when or {}) do
-						local info = ITAM.io.info(condition)
-						if info and info.votes then voting = true end
-					end
-				end
+				if t.from == state and #votingInfos(t) > 0 then voting = true end
 			end
 			local version, hash = ITAM.io.version(fm), ITAM.io.contentHash(text)
 			for _, vote in ipairs(voting and ITAM.list(fm.approvals) or {}) do
@@ -108,7 +115,7 @@ function ITAM.drReport(opts)
 			end
 		end
 	end
-	for _, name in ipairs(keysOf(seals.pages)) do
+	for _, name in ipairs(ITAM.io.sortedKeys(seals.pages)) do
 		if ITAM.io.read(name) == nil then table.insert(report.orphans, name) end
 	end
 	local journal = ITAM.unfinishedJournal()
@@ -150,14 +157,7 @@ function ITAM.drRemoveSeal(name)
 	local data = ITAM.io.readSeals()
 	if data.pages[name] == nil then return false, name .. " has no seal" end
 	-- rebuilt without the key: assigning nil to a parsed table may leave it
-	local pages, acks = {}, {}
-	for key, value in pairs(data.pages) do
-		if key ~= name then pages[key] = value end
-	end
-	for key, value in pairs(data.acks) do
-		if key ~= name then acks[key] = value end
-	end
-	data.pages, data.acks = pages, acks
+	data.pages, data.acks = ITAM.io.without(data.pages, name), ITAM.io.without(data.acks, name)
 	ITAM.io.writeSeals(data)
 	return true
 end
@@ -197,12 +197,7 @@ function ITAM.drMineData(opts)
 			local roles = {}
 			for _, t in ipairs(workflow.transitions) do
 				if t.auto and t.from == state then
-					for _, condition in ipairs(t.when or {}) do
-						local info = ITAM.io.info(condition)
-						if info and info.votes and not ITAM.io.contains(roles, info.role) then
-							table.insert(roles, info.role)
-						end
-					end
+					for _, info in ipairs(votingInfos(t)) do addUnique(roles, info.role) end
 				end
 			end
 			for _, role in ipairs(roles) do
@@ -216,9 +211,7 @@ function ITAM.drMineData(opts)
 				if t.to == state and t.from ~= state then
 					for _, action in ipairs(t.actions or {}) do
 						local info = ITAM.infoOfAction(action)
-						if info and info.kind == "inform" and not ITAM.io.contains(informed, info.role) then
-							table.insert(informed, info.role)
-						end
+						if info and info.kind == "inform" then addUnique(informed, info.role) end
 					end
 				end
 			end
@@ -388,16 +381,17 @@ end
 -- The views with buttons
 -----------------------------------------------------------------------
 
-local function node(tag, attributes, text)
-	local element = dom[tag](attributes or {})
-	if text ~= nil then element.appendChild(js.window.document.createTextNode(tostring(text))) end
-	return element
-end
+local node = ITAM.node
 
 -- Tells the person what happened and reloads the page so that the view shows the new state
 local function done(message)
 	pcall(editor.flashNotification, message, "info")
 	pcall(editor.reloadPage)
+end
+
+-- done(message) when `ok`, else the reason as an error notification
+local function doneOr(ok, message, why)
+	if ok then done(message) else pcall(editor.flashNotification, tostring(why), "error") end
 end
 
 -- A page name that opens the page; the name goes in as text
@@ -483,7 +477,7 @@ function ITAM.views.drChanged()
 	for _, name in ipairs(report.orphans) do
 		table.insert(orphans, row(nil, name, { label = "Remove", run = function()
 			local ok, why = ITAM.drRemoveSeal(name)
-			if ok then done("ITAM: seal of " .. name .. " removed") else pcall(editor.flashNotification, tostring(why), "error") end
+			doneOr(ok, "ITAM: seal of " .. name .. " removed", why)
 		end }))
 	end
 	root.appendChild(block("Seals of pages that no longer exist", orphans))
@@ -528,7 +522,7 @@ function ITAM.views.drMine()
 		table.insert(acks, row(entry.page, "version " .. entry.version .. ": to acknowledge as " .. entry.role,
 			{ label = "Acknowledge", run = function()
 				local ok, why = ITAM.drAcknowledge(entry.page)
-				if ok then done("ITAM: acknowledged " .. entry.page) else pcall(editor.flashNotification, tostring(why), "error") end
+				doneOr(ok, "ITAM: acknowledged " .. entry.page, why)
 			end }))
 	end
 	root.appendChild(block("To acknowledge", acks))

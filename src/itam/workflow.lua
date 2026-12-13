@@ -1665,7 +1665,7 @@ ITAM.io = {
 	frontmatter = parseFrontmatter, state = stateOf,
 	readSeals = readSeals, writeSeals = writeSeals, orderStates = orderStates, validVotes = validVotes,
 	votedBy = votedBy, contentHash = contentHash, nameOf = nameOf, version = versionOf, info = infoOf,
-	contains = contains,
+	contains = contains, sortedKeys = sortedKeys, without = without,
 }
 
 -----------------------------------------------------------------------

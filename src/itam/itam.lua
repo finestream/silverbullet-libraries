@@ -588,6 +588,19 @@ function ITAM.hasTag(page, tagName)
 end
 
 -----------------------------------------------------------------------
+-- ITAM.node(tag, attributes, text)
+--
+-- A DOM element of the Std `dom` API, with `text` as a text node (never
+-- as markdown: a string child of a dom spec is rendered as markdown).
+-- Shared by the views with buttons (drviews.lua) and the decision bar.
+-----------------------------------------------------------------------
+function ITAM.node(tag, attributes, text)
+	local element = dom[tag](attributes or {})
+	if text ~= nil then element.appendChild(js.window.document.createTextNode(tostring(text))) end
+	return element
+end
+
+-----------------------------------------------------------------------
 -- ITAM.inScope(name)
 --
 -- Pages of this documentation: under one of the configured roots

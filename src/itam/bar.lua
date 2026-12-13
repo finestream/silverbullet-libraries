@@ -40,11 +40,7 @@ end
 local function isDecision(fm)
 	local workflow = ITAM.workflow()
 	if not workflow or not fm then return false end
-	local tagged = false
-	for _, tag in ipairs(ITAM.list(fm.tags)) do
-		if tostring(tag) == "dr" then tagged = true end
-	end
-	return tagged and fm.status ~= nil and workflow.states[fm.status] ~= nil
+	return ITAM.hasTag(fm, "dr") and fm.status ~= nil and workflow.states[fm.status] ~= nil
 end
 
 -----------------------------------------------------------------------
@@ -135,11 +131,7 @@ end
 -----------------------------------------------------------------------
 -- The bar as DOM
 -----------------------------------------------------------------------
-local function node(tag, attributes, text)
-	local element = dom[tag](attributes or {})
-	if text ~= nil then element.appendChild(js.window.document.createTextNode(tostring(text))) end
-	return element
-end
+local node = ITAM.node
 
 local SEALS = { sealed = "✓ sealed", changed = "⚠ changed since sealed", unsealed = "✎ not sealed" }
 
