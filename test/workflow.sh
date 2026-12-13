@@ -701,6 +701,73 @@ clean("Qa")
 clean("Qb")
 '
 
+case_ "confirm: asked after the conditions, No changes nothing, forms of confirm, the check" '
+ITAM.bar.quiet = true
+local confirm0 = ITAM.bar.confirm
+local asked, question, answer = 0, nil, false
+ITAM.bar.confirm = function(q) asked = asked + 1 question = q return answer end
+clean("Cf")
+local name = "Decision/Approved/Cf"
+put(name, "---\ntags: dr\nstatus: accepted\nversion: 1\nowner: \"@" .. ME .. "\"\ndeciders: \"@" .. ME .. "\"\n---\n# Title\n\nBody\n")
+ITAM.seal(name)
+local before = yaml.stringify(ITAM.io.readSeals())
+-- No: nothing runs
+local ok, why = ITAM.bar.invoke(name, "retire")
+check(not ok, "No refuses the run")
+eq(asked, 1, "retire asks once")
+check(question and string.find(question, "Retire this decision", 1, true), "the configured question: " .. tostring(question))
+check(get(name) ~= nil, "the page stays in Approved")
+eq(get("Decision/Archive/Cf v1"), nil, "no archive page")
+eq(yaml.stringify(ITAM.io.readSeals()), before, "the seals page is unchanged")
+-- Yes: as before
+answer = true
+ok, why = ITAM.bar.invoke(name, "retire")
+check(ok, "retire after Yes: " .. tostring(why))
+eq(get(name), nil, "the page left Approved")
+check(get("Decision/Archive/Cf v1") ~= nil, "the archive page exists")
+clean("Cf")
+-- an open draft: refused with its reason, no question
+put(name, "---\ntags: dr\nstatus: accepted\nversion: 1\nowner: \"@" .. ME .. "\"\ndeciders: \"@" .. ME .. "\"\n---\n# Title\n")
+ITAM.seal(name)
+put("Decision/Drafts/Cf", draftText())
+asked = 0
+ok, why = ITAM.bar.invoke(name, "retire")
+check(not ok and string.find(tostring(why), "open draft", 1, true), "refused with its reason: " .. tostring(why))
+eq(asked, 0, "a refused transition does not ask")
+clean("Cf")
+-- the forms of confirm
+local function variant(confirm)
+	local wf = { states = { a = {}, b = {} }, transitions = { { name = "go", from = "a", to = "b", confirm = confirm } } }
+	check(#ITAM.useWorkflow(wf).errors == 0, "variant is valid")
+	put("Decision/Drafts/Cf", "---\ntags: dr\nstatus: a\n---\nBody\n")
+	asked, question, answer = 0, nil, false
+	local q = ITAM.confirmation("Decision/Drafts/Cf", "go")
+	ITAM.bar.invoke("Decision/Drafts/Cf", "go")
+	wipe("Decision/Drafts/Cf")
+	return q
+end
+eq(variant(nil), nil, "no confirm: no question")
+eq(asked, 0, "no confirm: stand-in not called")
+eq(variant(false), nil, "confirm = false: no question")
+eq(variant(true), "go \"Cf\"?", "confirm = true: the generic question")
+eq(question, "go \"Cf\"?", "the stand-in gets the generic question")
+eq(variant("Really?"), "Really?", "a string is the question")
+eq(question, "Really?", "the stand-in gets the string")
+eq(variant(function(ctx) return "Page " .. ctx.page .. "?" end), "Page Decision/Drafts/Cf?", "a function gets ctx")
+eq(question, "Page Decision/Drafts/Cf?", "the stand-in gets the function question")
+eq(variant(function(ctx) return nil end), nil, "a function returning nil: no question")
+eq(asked, 0, "nil question: stand-in not called")
+-- the check
+local function errors(wf) return table.concat(ITAM.checkWorkflow(wf).errors, "|") end
+local states = { a = {}, b = {} }
+check(string.find(errors({ states = states, transitions = { { name = "t", from = "a", to = "b", confirm = 42 } } }), "confirm", 1, true), "confirm = 42 is refused")
+check(string.find(errors({ states = states, transitions = { { name = "t", from = "a", to = "b", auto = true, confirm = true, when = { function() return true end } } } }), "nobody to ask", 1, true), "confirm on an automatic transition is refused")
+ITAM.useWorkflow(ITAM.workflows.default)
+ITAM.bar.confirm = confirm0
+ITAM.bar.quiet = false
+clean("Cf")
+'
+
 case_ "question: Open the draft, and Modify moves the change to the draft" '
 ITAM.bar.quiet = true
 local went = nil

@@ -103,16 +103,39 @@ function ITAM.bar.ask(options)
 end
 
 -----------------------------------------------------------------------
+-- ITAM.bar.confirm(question)
+--
+-- Shows the question of a transition with `confirm` (editor.confirm);
+-- replaceable like ask and go.
+--
+-- Returns: true or false (Cancel and Escape are false)
+-----------------------------------------------------------------------
+function ITAM.bar.confirm(question)
+	return editor.confirm(question) == true
+end
+
+-----------------------------------------------------------------------
 -- ITAM.bar.invoke(name, transitionName)
 --
 -- Runs a manual transition on a page and tells the person what
--- happened. When the run ends on another page (a new draft, a page
+-- happened. A transition with `confirm` asks first, after its conditions
+-- hold (one that would be refused is refused with its reason, without a
+-- question); No means nothing runs and nothing is written. When the run ends on another page (a new draft, a page
 -- moved to another folder) and `name` is the open page, the editor
 -- goes there. A run from the bar does not ask the first-change question.
 --
 -- Returns: true, or false and the reason
 -----------------------------------------------------------------------
 function ITAM.bar.invoke(name, transitionName)
+	local question, refusal = ITAM.confirmation(name, transitionName)
+	if refusal then
+		notify("ITAM: " .. transitionName .. " refused: " .. tostring(refusal), "error")
+		return false, refusal
+	end
+	if question then
+		local asked, yes = pcall(ITAM.bar.confirm, question)
+		if not asked or yes ~= true then return false, "cancelled" end
+	end
 	local was = busy
 	busy = true
 	local wasOpen = ITAM.io.open() == name
