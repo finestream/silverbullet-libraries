@@ -1028,21 +1028,24 @@ eq(editor.getText(), base, "the sealed page has its text back")
 eq(ITAM.sealState(name), "sealed", "and is still sealed")
 -- modify hidden for the person (owner and deciders are bob): the sealed text is back, no draft
 clean("Qc")
+clean("Qd")
 local others = string.gsub(base, "@" .. ME, "@bob")
-put(name, others)
-ITAM.seal(name)
-open(name)
-ITAM.bar.load(name)
+local nameOthers = "Decision/Approved/Qd"
+put(nameOthers, others)
+ITAM.seal(nameOthers)
+open(nameOthers)
+ITAM.bar.load(nameOthers)
 local sealedOthers = editor.getText()
 went, calls = nil, {}
 editor.replaceRange(#sealedOthers, #sealedOthers, "CHANGE\n")
 ITAM.bar.modified()
 eq(#calls, 1, "hidden: invoke is called")
 eq(editor.getText(), sealedOthers, "hidden: the sealed text is back")
-eq(get("Decision/Drafts/Qc"), nil, "hidden: no draft")
+eq(get("Decision/Drafts/Qd"), nil, "hidden: no draft")
 ITAM.bar.go, ITAM.bar.invoke, ITAM.bar.confirm = go0, invoke0, confirm0
 ITAM.bar.quiet = false
 clean("Qc")
+clean("Qd")
 '
 
 case_ "detection page: one page per category, Seal all, Remove, Rewind" '
