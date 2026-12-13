@@ -550,7 +550,6 @@ if dr and dr.schema then
 	check(problem({ informed = 5 }) ~= nil, "a number is no people")
 	check(problem({ deciders = { 1 } }) ~= nil, "a list of numbers is no people")
 end
-end)
 '
 
 echo
