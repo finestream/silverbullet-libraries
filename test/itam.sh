@@ -52,6 +52,46 @@ local function stepOf(rows, name)
 end
 local function nothing(t) return next(t) == nil end
 local C = "Computer/"
+-- The diagrams need the Mermaid library, which the test space does not install. withMermaid(fn) sets a
+-- stand-in global `mermaid` for the duration of fn(calls) and restores the previous value, whatever happens
+-- (as the Kanboard tests do with net.proxyFetch). `diagram` returns a widget-like table holding its
+-- argument as `spec` and records it in calls.diagrams; `relationGraph` returns its spec and records it in
+-- calls.graphs.
+local function withMermaid(fn)
+	local previous = mermaid
+	local calls = { diagrams = {}, graphs = {} }
+	mermaid = {
+		diagram = function(spec)
+			table.insert(calls.diagrams, spec)
+			return { html = "<div>diagram</div>", spec = spec }
+		end,
+		relationGraph = function(spec)
+			table.insert(calls.graphs, spec)
+			return spec
+		end,
+	}
+	local ok, err = pcall(fn, calls)
+	mermaid = previous
+	check(ok, "the case failed: " .. tostring(err))
+end
+-- the elements of a flowchart spec, subgraphs unfolded, as one list
+local function flatten(elements, out)
+	out = out or {}
+	for _, element in ipairs(elements or {}) do
+		table.insert(out, element)
+		if element.kind == "subgraph" then flatten(element.elements, out) end
+	end
+	return out
+end
+-- the ids of the elements of one kind
+local function idsOf(elements, kind)
+	local ids = {}
+	for _, element in ipairs(flatten(elements)) do
+		if element.kind == kind then table.insert(ids, element.id) end
+	end
+	table.sort(ids)
+	return ids
+end
 LUA
 
 # case_ <name> <script>: a pass when the script returns nothing
@@ -305,8 +345,29 @@ eq(d.offsite, 1, "offsite of the documents")
 local lone = ITAM.backup.summary(C .. "Storage/disk1")
 eq(lone.copies, 1, "an uncopied storage is its own copy")
 eq(lone.offsite, 0, "and not offsite")
-check(ITAM.backup.diagram(start, rows, pages) ~= nil, "a diagram of the chain")
-check(ITAM.backup.diagram(start) ~= nil, "a diagram without arguments")
+withMermaid(function(m)
+	local widgetOf = ITAM.backup.diagram(start, rows, pages)
+	eq(#m.diagrams, 1, "one diagram drawn")
+	local spec = widgetOf.spec
+	eq(spec.type, "flowchart", "a flowchart")
+	eq(spec.direction, "LR", "left to right")
+	local nodes = idsOf(spec.elements, "node")
+	eq(joined(nodes), C .. "Storage/documents," .. C .. "Storage/laptop disk," .. C .. "Storage/offsite bucket", "the storage boxes")
+	eq(joined(idsOf(spec.elements, "click")), joined(nodes), "every box opens its page")
+	local edges = 0
+	for _, element in ipairs(spec.elements) do
+		if element.kind == "edge" then
+			edges = edges + 1
+			check(element.arrow, "an edge has an arrow")
+			check(element.label ~= nil, "a job is the label of its edge")
+		end
+	end
+	eq(edges, 3, "one edge per step")
+	check(#idsOf(spec.elements, "subgraph") >= 1, "the storage is grouped by host")
+	ITAM.backup.diagram(start)
+	eq(#m.diagrams, 2, "a diagram without arguments is drawn too")
+	eq(joined(idsOf(m.diagrams[2].elements, "node")), joined(nodes), "the same boxes without arguments")
+end)
 '
 
 case_ "views: index tables per kind" '
@@ -335,6 +396,7 @@ check(has(txt(ITAM.views.index("nothing")), "none"), "an empty index says none")
 '
 
 case_ "views: copies, types, and the page views" '
+withMermaid(function(m)
 local copies = txt(ITAM.views.copies())
 check(has(copies, "**Copies of each protected storage**"), "copies title")
 check(has(copies, "| [[Computer/Storage/documents]] | 2 | 1 |"), "copies of the documents: " .. copies)
@@ -356,9 +418,20 @@ end
 check(has(txt(ITAM.views.page("Computer/Nothing")), "Not indexed yet"), "an unknown page")
 check(has(txt(ITAM.views.page("Computer/Host")), "No view for this kind"), "a page of no kind")
 check(ITAM.views.architecture() ~= nil, "the architecture diagram")
-check(ITAM.views.network("Computer/Network/LAN Home") ~= nil, "the network diagram")
-check(ITAM.views.stack("Computer/Storage/documents") ~= nil, "a stack with layers")
+local before = #m.graphs
+local net = ITAM.views.network("Computer/Network/LAN Home")
+check(net ~= nil, "the network diagram")
+eq(#m.graphs, before + 1, "the network diagram asks for a relation graph")
+local graph = m.graphs[#m.graphs]
+eq(joined(graph.relations), "network", "the relation of the network graph")
+eq(graph.direction, "LR", "the network graph direction")
+eq(graph.pages[1].name, "Computer/Network/LAN Home", "the network is the first page of its graph")
+check(net.spec == graph, "the diagram is drawn from the relation graph")
+local stack = ITAM.views.stack("Computer/Storage/documents")
+check(stack ~= nil, "a stack with layers")
+if stack then eq(stack.spec.type, "flowchart", "a stack is a flowchart") end
 eq(ITAM.views.stack("Computer/Storage/laptop disk"), nil, "a storage that stands alone has no stack")
+end)
 '
 
 case_ "schemas: the tags are defined, validate checks the configured lists" '
@@ -443,11 +516,22 @@ check(has(txt(ITAM.views.drDueForReview(1)), "(older than 1 day)"), "singular da
 check(has(txt(ITAM.views.drDueForReview(2)), "(older than 2 days)"), "plural days")
 local prov = txt(ITAM.views.drProvisional())
 check(has(prov, "**Provisional**"), "title of the provisional view")
-local graph = ITAM.views.decisions()
-check(graph ~= nil, "the decision graph")
-check(has(txt(ITAM.views.decisions({ area = "nothing" })), "No decisions"), "no decision in an unknown area")
-check(has(txt(ITAM.views.decisions({ statuses = { "nothing" } })), "No decisions"), "no decision with an unknown status")
-check(ITAM.views.decisions({ area = "infrastructure", relations = { "dependsOn", "related", "supersedes" }, direction = "LR" }) ~= nil, "the graph with every relation")
+withMermaid(function(m)
+	local graph = ITAM.views.decisions()
+	check(graph ~= nil and graph.spec ~= nil, "the decision graph")
+	if graph and graph.spec then
+		eq(graph.spec.type, "flowchart", "the decision graph is a flowchart")
+		eq(graph.spec.direction, "TD", "top down by default")
+		local ids = idsOf(graph.spec.elements, "node")
+		check(#ids >= 5, "a box for every decision of the test space")
+		check(has(joined(ids), C .. "Decision/001 One copy offsite"), "the first decision is a box")
+	end
+	check(has(txt(ITAM.views.decisions({ area = "nothing" })), "No decisions"), "no decision in an unknown area")
+	check(has(txt(ITAM.views.decisions({ statuses = { "nothing" } })), "No decisions"), "no decision with an unknown status")
+	local wide = ITAM.views.decisions({ area = "infrastructure", relations = { "dependsOn", "related", "supersedes" }, direction = "LR" })
+	check(wide ~= nil and wide.spec ~= nil, "the graph with every relation")
+	if wide and wide.spec then eq(wide.spec.direction, "LR", "the direction asked for") end
+end)
 '
 
 echo
