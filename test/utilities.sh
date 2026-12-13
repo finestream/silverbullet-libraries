@@ -55,11 +55,15 @@ case_() {
 }
 
 # The library is live, and the made-up pages are indexed (the client caches the Lua environment, and the
-# index is built after the start)
+# index is built after the start). test/workflow.sh runs first and creates and deletes pages; until the
+# index has caught up with the deletions, utilities.conflicts() reads a page that is gone and fails with
+# "Not found", so the wait also needs a conflicts() that runs (pcall).
 echo "Waiting for Utilities and the index..."
 live=""
 for _ in $(seq 1 90); do
-	live=$(lua 'return tostring(utilities ~= nil and utilities.health ~= nil and #utilities.capitalisedStatus() > 0 and #utilities.proposalRows() > 0)')
+	live=$(lua 'if utilities == nil or utilities.health == nil then return "false" end
+local ok = pcall(utilities.conflicts)
+return tostring(ok and #utilities.capitalisedStatus() > 0 and #utilities.proposalRows() > 0)')
 	[ "$live" = "true" ] && break
 	sleep 2
 done
