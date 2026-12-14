@@ -1856,6 +1856,47 @@ describe("allVoted", function(role) return { role = role or "deciders", votes = 
 describe("quorum", function(kind, role) return { role = role or "deciders", votes = true, vote = kind, label = labelOf("quorum", kind, role or "deciders") } end)
 describe("majority", function(kind, role) return { role = role or "deciders", votes = true, vote = kind, label = labelOf("majority", kind, role or "deciders") } end)
 
+-- all, any and none: the conditions they combine are their children, so that
+-- the roles and votes inside them are found (ITAM.infosOf) and the label names them
+local function combinatorInfo(name)
+	return function(...)
+		local children, labels = {}, {}
+		for i = 1, select("#", ...) do
+			local arg = select(i, ...)
+			if type(arg) == "function" then
+				table.insert(children, arg)
+				table.insert(labels, ITAM.conditionLabel(arg))
+			end
+		end
+		return { children = children, label = name .. "(" .. table.concat(labels, ", ") .. ")" }
+	end
+end
+describe("all", combinatorInfo("all"))
+describe("any", combinatorInfo("any"))
+describe("none", combinatorInfo("none"))
+
+-----------------------------------------------------------------------
+-- ITAM.infosOf(conditions)
+--
+-- The descriptions of the conditions that have one, those inside all,
+-- any and none included (the combinator itself is not listed)
+-----------------------------------------------------------------------
+function ITAM.infosOf(conditions)
+	local infos = {}
+	local function walk(list)
+		for _, condition in ipairs(list or {}) do
+			local info = infoOf(condition)
+			if info and info.children then
+				walk(info.children)
+			elseif info then
+				table.insert(infos, info)
+			end
+		end
+	end
+	walk(conditions)
+	return infos
+end
+
 -----------------------------------------------------------------------
 -- ITAM.actionInfo
 --
@@ -1930,9 +1971,8 @@ function ITAM.rolesOf()
 	local roles = {}
 	if not active then return roles end
 	for _, t in ipairs(active.transitions) do
-		for _, condition in ipairs(t.when or {}) do
-			local info = infoOf(condition)
-			if info and info.role and not contains(roles, info.role) then table.insert(roles, info.role) end
+		for _, info in ipairs(ITAM.infosOf(t.when)) do
+			if info.role and not contains(roles, info.role) then table.insert(roles, info.role) end
 		end
 	end
 	return roles
@@ -1955,9 +1995,8 @@ function ITAM.progress(name)
 	local fm = parseFrontmatter(text)
 	for _, t in ipairs(active.transitions) do
 		if t.auto and t.from == fm.status then
-			for _, condition in ipairs(t.when or {}) do
-				local info = infoOf(condition)
-				if info and info.votes then
+			for _, info in ipairs(ITAM.infosOf(t.when)) do
+				if info.votes then
 					local people, votes, done = identities(fm[info.role]), validVotes(fm, text), 0
 					for _, person in ipairs(people) do
 						if votedBy(votes, person) then done = done + 1 end

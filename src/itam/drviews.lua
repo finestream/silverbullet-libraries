@@ -45,9 +45,8 @@ end
 -----------------------------------------------------------------------
 local function votingInfos(transition)
 	local infos = {}
-	for _, condition in ipairs(transition.when or {}) do
-		local info = ITAM.io.info(condition)
-		if info and info.votes then table.insert(infos, info) end
+	for _, info in ipairs(ITAM.infosOf(transition.when)) do
+		if info.votes then table.insert(infos, info) end
 	end
 	return infos
 end
@@ -352,7 +351,13 @@ end
 -- library is installed and reads as source where it is not.
 -----------------------------------------------------------------------
 function ITAM.views.drLifecycle(wf)
-	wf = wf or ITAM.workflow() or ITAM.config().dr.workflow
+	wf = wf or ITAM.workflow()
+	if not wf and #((ITAM.workflowCheck or {}).errors or {}) > 0 then
+		local refused = { "**The workflow is refused**\n" }
+		for _, line in ipairs(ITAM.workflowCheck.errors) do table.insert(refused, "- " .. code(line)) end
+		return widget.markdownBlock(table.concat(refused, "\n"))
+	end
+	wf = wf or ITAM.config().dr.workflow
 	if not wf then
 		return widget.markdownBlock("*No workflow is configured (`dr.workflow` under the `itam` key).*")
 	end
