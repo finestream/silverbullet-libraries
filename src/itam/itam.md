@@ -483,6 +483,11 @@ does:
   text is put back with a notification that the page is sealed in that state. A
   change during approval goes through **requestChanges**.
 
+A change made while a question is open (a second letter typed before the picker
+has the focus) is not kept: when the question closes, a page that is still sealed
+with the seal it had gets its sealed text back, also when the editor has gone on
+to the draft. A run that re-sealed or moved the page is left alone.
+
 After a run that changes or re-seals the open page (a vote) the text kept in
 memory becomes the new sealed text. Nothing happens while ITAM changes pages, and
 none when SilverBullet reloads a page whose new text is its seal (changed by a run

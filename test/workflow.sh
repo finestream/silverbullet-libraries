@@ -1095,6 +1095,92 @@ clean("Qc")
 clean("Qd")
 '
 
+case_ "typing: a change made while a question is open is not kept" '
+ITAM.bar.quiet = true
+local go0, confirm0, pick0 = ITAM.bar.go, ITAM.bar.confirm, ITAM.bar.pick
+ITAM.bar.go = function(page) end
+local function pause(ms)
+	js.window.eval("new Promise(function (r) { setTimeout(r, " .. ms .. "); })")
+end
+local function open(name)
+	editor.navigate(name)
+	for _ = 1, 40 do
+		if editor.getCurrentPage() == name then break end
+		pause(250)
+	end
+	pause(500)
+end
+local function typeMore()
+	local t = editor.getText()
+	editor.replaceRange(#t, #t, "X")
+end
+clean("Qe")
+local name = "Decision/Approved/Qe"
+local base = "---\ntags: dr\nstatus: accepted\nversion: 3\nowner: \"@" .. ME .. "\"\ndeciders: \"@" .. ME .. "\"\n---\n# Title\n\nBody\n"
+put(name, base)
+ITAM.seal(name)
+put("Decision/Drafts/Qe", string.gsub(string.gsub(base, "accepted", "draft"), "version: 3", "version: 4"))
+open(name)
+ITAM.bar.load(name)
+-- blocked picker: a second change while it is open
+local t = editor.getText()
+editor.replaceRange(#t, #t, "CHANGE\n")
+ITAM.bar.pick = function(s)
+	typeMore()
+	ITAM.bar.modified() -- busy: returns at once
+	return nil
+end
+ITAM.bar.modified()
+eq(editor.getText(), base, "blocked: the page has its sealed text after Escape")
+check(ITAM.bar.kept() and ITAM.bar.kept().verified, "blocked: verified stays true")
+eq(ITAM.sealState(name), "sealed", "blocked: the seal still matches")
+t = editor.getText()
+editor.replaceRange(#t, #t, "AGAIN\n")
+local asked = false
+ITAM.bar.pick = function(s) asked = true return nil end
+ITAM.bar.modified()
+check(asked, "a third change asks again")
+-- allowed modify: Cancel
+wipe("Decision/Drafts/Qe")
+ITAM.bar.load(name)
+t = editor.getText()
+editor.replaceRange(#t, #t, "CHANGE\n")
+ITAM.bar.confirm = function() typeMore() ITAM.bar.modified() return false end
+ITAM.bar.modified()
+eq(editor.getText(), base, "Cancel: the page has its sealed text")
+eq(ITAM.sealState(name), "sealed", "Cancel: still sealed")
+-- allowed modify: picked
+ITAM.bar.load(name)
+t = editor.getText()
+editor.replaceRange(#t, #t, "CHANGE\n")
+ITAM.bar.confirm = function() typeMore() ITAM.bar.modified() return true end
+ITAM.bar.modified()
+local draft = get("Decision/Drafts/Qe")
+check(draft ~= nil and string.find(draft, "CHANGE", 1, true), "Modify: the draft holds the first change")
+eq(get(name), base, "Modify: the page in force has its sealed text")
+eq(ITAM.sealState(name), "sealed", "Modify: the seal matches")
+-- a run that moves the page during the question is not written back
+clean("Qe")
+put(name, base)
+ITAM.seal(name)
+open(name)
+ITAM.bar.load(name)
+t = editor.getText()
+editor.replaceRange(#t, #t, "CHANGE\n")
+ITAM.bar.confirm = function() return true end
+local invoke0 = ITAM.bar.invoke
+ITAM.bar.invoke = function(n, tr, opts)
+	local r1, r2 = ITAM.run(n, "retire")
+	return r1, r2
+end
+ITAM.bar.modified()
+ITAM.bar.invoke = invoke0
+check(get(name) == nil, "retire: the moved page is not written back")
+ITAM.bar.go, ITAM.bar.confirm, ITAM.bar.pick = go0, confirm0, pick0
+ITAM.bar.quiet = false
+clean("Qe")
+'
+
 case_ "detection page: one page per category, Seal all, Remove, Rewind" '
 local function accepted(extra)
 	return "---\ntags: dr\nstatus: accepted\nversion: 1\nowner: \"@" .. ME .. "\"\ndeciders: \"@" .. ME .. "\"\n" .. (extra or "") .. "---\n# Title\n\nBody\n"
