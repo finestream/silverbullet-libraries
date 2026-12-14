@@ -271,14 +271,17 @@ a decision in `Decision/Drafts/`, `Decision/Approved/` and `Decision/Archive/`.
   no modify or retire, and no vote buttons once they have voted; the progress
   stays); otherwise it is shown **blocked**. A blocked transition with an offer
   is drawn as a normal button labelled with the offer's name, the reason as its
-  tooltip, and a click opens the offer's page and writes nothing; if several
+  tooltip, and a click opens the offer's page directly (the offer itself, not the
+  transition) and writes nothing; if several
   blocked transitions offer the same page only the first is that button. Any
   other blocked one is muted (reason as tooltip), and a click opens a picker
   titled `<transition> is not possible yet` with the reason as help text and the
   offer (highlighted) and **Cancel** as options. On a decision in force with an
   open draft v2 the bar shows **Continue working on version 2** and a muted
-  **retire**. The command `ITAM: <transition>` does exactly what the button
-  does; one hidden for the person refuses with its reason in a notification.
+  **retire**. A blocked transition always asks with that picker, whoever starts
+  it: typing, the command or a muted button. The command `ITAM: <transition>`
+  does what the transition does (on blocked modify it shows the picker; the offer
+  button is the offer); one hidden for the person refuses with its reason in a notification.
   `ITAM.available(page)` returns `name`, `to`, `ok`, `reason`, `hidden`,
   `offer`, `asOffer`, `destructive` and, for an `ok` transition, `question` (what
   is asked before it runs, or nil), so the conditions are evaluated once per
@@ -365,9 +368,10 @@ does:
   `approvals`; comments inside a changed frontmatter do not carry over) and the
   editor opens the draft; the sealed page keeps its text. Cancel or Escape: the
   sealed text stays back. A refused run puts the change back;
-- blocked with an offer (an open draft): the editor opens the offer's page, the
-  change is not kept, and a notification says why;
-- blocked without an offer: the blocked picker, the sealed text stays back;
+- blocked (for example an open draft): the sealed text is put back first, then
+  the blocked picker (`modify is not possible yet`, the reason, the offer
+  highlighted so that Enter opens the draft, and **Cancel**); the change is not
+  kept, Escape and Cancel stay on the page;
 - hidden for the person: refused with the reason in a notification, the sealed
   text stays back;
 - no such transition (a page in `proposed` or in an archive state): the sealed

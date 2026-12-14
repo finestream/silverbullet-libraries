@@ -834,17 +834,31 @@ check(mbuttons.modify and mbuttons.modify.asOffer, "the bar model: modify is the
 check(mbuttons.retire and not mbuttons.retire.asOffer and not mbuttons.retire.ok, "the bar model: retire is blocked, muted")
 check(string.find(html, "opacity:0.5", 1, true), "retire is muted")
 check(not string.find(html, "danger", 1, true), "no danger style on the bar")
--- a click on the offer button (modify): opens the draft, nothing is written, no picker
+-- a click on the offer button: opens the draft directly, nothing is written, no picker
 local seen, went = nil, nil
 ITAM.bar.go = function(page) went = page end
 ITAM.bar.pick = function(s) seen = s return { name = "Cancel" } end
 local textBefore, sealsBefore = get(name), yaml.stringify(ITAM.io.readSeals())
-ok, why = ITAM.bar.invoke(name, "modify")
-check(not ok, "blocked modify does not run")
+local rendered = ITAM.bar.render(name)
+local domButtons = rendered.querySelectorAll("button")
+for i = 1, domButtons.length do
+	if string.find(domButtons[i].textContent, "Continue working", 1, true) then domButtons[i].click() end
+end
 eq(seen, nil, "no picker for the offer button")
 eq(went, "Decision/Drafts/Pk", "ITAM.bar.go gets the draft")
 eq(get(name), textBefore, "nothing written to the page")
 eq(yaml.stringify(ITAM.io.readSeals()), sealsBefore, "nothing written to the seals")
+-- the command (invoke) on blocked modify: the picker, offer first, not a direct go
+went = nil
+ok, why = ITAM.bar.invoke(name, "modify")
+check(not ok, "blocked modify does not run")
+eq(seen and seen.label, "modify is not possible yet", "the command shows the blocked picker")
+eq(seen and seen.options[1].name, "Continue working on version 1", "the offer is first")
+eq(went, nil, "Cancel: go is not called")
+ITAM.bar.pick = function(s) return { name = "Continue working on version 1" } end
+ITAM.bar.invoke(name, "modify")
+eq(went, "Decision/Drafts/Pk", "picking the offer opens the draft")
+eq(get(name), textBefore, "still nothing written to the page")
 -- a click on muted retire: the blocked picker, offer first, then Cancel
 went = nil
 ITAM.bar.pick = function(s) seen = s return { name = "Cancel" } end
@@ -958,6 +972,12 @@ ITAM.bar.invoke = function(n, t, opts)
 	return invoke0(n, t, opts)
 end
 ITAM.bar.confirm = function(q) question = q return answer end
+local pick0 = ITAM.bar.pick
+local picked, pickAnswer, textAtPick = nil, nil, nil
+ITAM.bar.pick = function(s)
+	picked, textAtPick = s, editor.getText()
+	return pickAnswer
+end
 local function pause(ms)
 	js.window.eval("new Promise(function (r) { setTimeout(r, " .. ms .. "); })")
 end
@@ -987,10 +1007,23 @@ ITAM.bar.modified()
 eq(#calls, 1, "the first change calls invoke once")
 eq(calls[1] and calls[1].transition, "modify", "with the draft-making transition")
 check(calls[1] and calls[1].change and string.find(calls[1].change, "CHANGE", 1, true), "with the change")
-eq(went, "Decision/Drafts/Qc", "the draft is opened (the offer button)")
+eq(picked and picked.label, "modify is not possible yet", "the blocked picker is asked")
+eq(picked and picked.options[1].name, "Continue working on version 4", "the offer is first")
+eq(textAtPick, base, "the sealed text is back before the picker is asked")
+eq(went, nil, "Cancel (nil): the editor stays")
 eq(question, nil, "no confirmation for a blocked transition")
 eq(editor.getText(), base, "the page has its sealed text back")
 eq(get("Decision/Drafts/Qc"), draftBefore, "nothing is written to the draft")
+-- the offer picked: the draft is opened, nothing is written
+ITAM.bar.load(name)
+text = editor.getText()
+editor.replaceRange(#text, #text, "CHANGE\n")
+pickAnswer = { name = "Continue working on version 4" }
+ITAM.bar.modified()
+eq(went, "Decision/Drafts/Qc", "the offer picked: the draft is opened")
+eq(editor.getText(), base, "the sealed text stays back")
+eq(get("Decision/Drafts/Qc"), draftBefore, "nothing is written to the draft either way")
+pickAnswer, went = nil, nil
 -- without the draft, modify asks (version 3 -> 4); Cancel puts the sealed text back
 wipe("Decision/Drafts/Qc")
 went, calls = nil, {}
@@ -1042,7 +1075,7 @@ ITAM.bar.modified()
 eq(#calls, 1, "hidden: invoke is called")
 eq(editor.getText(), sealedOthers, "hidden: the sealed text is back")
 eq(get("Decision/Drafts/Qd"), nil, "hidden: no draft")
-ITAM.bar.go, ITAM.bar.invoke, ITAM.bar.confirm = go0, invoke0, confirm0
+ITAM.bar.go, ITAM.bar.invoke, ITAM.bar.confirm, ITAM.bar.pick = go0, invoke0, confirm0, pick0
 ITAM.bar.quiet = false
 clean("Qc")
 clean("Qd")
