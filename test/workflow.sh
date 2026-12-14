@@ -1076,6 +1076,19 @@ ITAM.bar.modified()
 eq(#calls, 1, "hidden: invoke is called")
 eq(editor.getText(), sealedOthers, "hidden: the sealed text is back")
 eq(get("Decision/Drafts/Qd"), nil, "hidden: no draft")
+-- the notification of a person who is neither owner nor decider: no "add yourself"
+local flash0, flashed = editor.flashNotification, {}
+editor.flashNotification = function(message) flashed[#flashed + 1] = tostring(message) end
+went, calls = nil, {}
+editor.replaceRange(#sealedOthers, #sealedOthers, "CHANGE\n")
+ITAM.bar.modified()
+ITAM.bar.invoke(nameOthers, "retire")
+editor.flashNotification = flash0
+eq(#flashed, 2, "hidden: typing and the command each notify")
+for _, m in ipairs(flashed) do
+	check(string.find(m, "ask one of them.", 1, true), "notification says to ask: " .. m)
+	check(not string.find(m, "add yourself", 1, true), "notification has no add yourself: " .. m)
+end
 ITAM.bar.go, ITAM.bar.invoke, ITAM.bar.confirm, ITAM.bar.pick = go0, invoke0, confirm0, pick0
 ITAM.bar.quiet = false
 clean("Qc")
