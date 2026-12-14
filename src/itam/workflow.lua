@@ -941,7 +941,7 @@ end
 function ITAM.cond.isIn(role)
 	return function(ctx)
 		if contains(identities(ctx.fm[role]), nameOf(ctx.me)) then return true end
-		return false, "Only people in " .. role .. " can do this: ask one of them, or add yourself to " .. role .. ".", PERSON
+		return false, "Only people in " .. role .. " can do this: ask one of them.", PERSON
 	end
 end
 
@@ -950,7 +950,7 @@ function ITAM.cond.isOwnerOr(role)
 	return function(ctx)
 		local me = nameOf(ctx.me)
 		if contains(identities(ctx.fm.owner), me) or contains(identities(ctx.fm[role]), me) then return true end
-		return false, "Only the owner or people in " .. role .. " can do this: ask one of them, or add yourself to " .. role .. ".", PERSON
+		return false, "Only the owner or people in " .. role .. " can do this: ask one of them.", PERSON
 	end
 end
 
