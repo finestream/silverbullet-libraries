@@ -6,7 +6,12 @@
 -- is set; without it nothing here is active: no seals, no transitions,
 -- `dr.statuses` as before.
 --
--- A workflow is { states = {…}, transitions = {…} }:
+-- A workflow is { states = {…}, transitions = {…} }, or a function
+-- that returns one: `dr.workflow` in the configuration, which runs
+-- before the library, cannot name ITAM.cond or ITAM.actions, so
+-- ITAM.useWorkflow calls the function once, when the library loads. An
+-- error or a result that is no table refuses the workflow, with the
+-- message; the table goes through ITAM.checkWorkflow like any other.
 --
 --   states       keyed by the value of `status`; properties: `dot`,
 --                `active`, `provisional` (as dr.statuses), `sealed`
@@ -14,11 +19,17 @@
 --                `inForce` (the page of the state is the binding one;
 --                see ITAM.cond.noPageInForce). The states replace
 --                dr.statuses.
---   transitions  a list, its order matters; each { name, from, to,
---                auto, when, actions }. `to = from` is allowed for a
+--   transitions  a list, its order matters; each { name, label, from, to,
+--                auto, when, actions }. `name` is the id (ITAM.run,
+--                ITAM.available); `label` (optional, a non-empty string,
+--                default `name`) is the text people see: bar button,
+--                command `ITAM: <label>`, pickers, notifications, the
+--                diagram. Two names may not share a label.
+--                `to = from` is allowed for a
 --                manual transition (a vote); `to = nil` leaves the
 --                lifecycle. `when` is a list of conditions
---                `function(ctx) -> ok, reason, info`, all must hold;
+--                `function(ctx) -> ok, reason, info`, all must hold (AND;
+--                ITAM.cond.all, any and none combine them and nest);
 --                `actions` a list of `function(ctx)`, called in order.
 --                An automatic transition (`auto = true`) has no button.
 --                The reason says what to do. `info` is optional:
@@ -653,6 +664,9 @@ function ITAM.checkWorkflow(wf)
 				end
 			end
 		end
+		if t.label ~= nil and (type(t.label) ~= "string" or t.label == "") then
+			table.insert(errors, label .. ": label is not a non-empty string")
+		end
 		local confirm = t.confirm
 		if confirm ~= nil and confirm ~= true and confirm ~= false
 			and type(confirm) ~= "string" and type(confirm) ~= "function" then
@@ -675,6 +689,18 @@ function ITAM.checkWorkflow(wf)
 			if t.to == t.from then
 				table.insert(errors, label .. " is automatic and does not change the state")
 			end
+		end
+	end
+	-- one label, one command: two names may not share a text
+	local byLabel = {}
+	for _, t in ipairs(transitions) do
+		if t.name ~= nil and (t.label == nil or (type(t.label) == "string" and t.label ~= "")) then
+			local shown = t.label or t.name
+			if byLabel[shown] ~= nil and byLabel[shown] ~= t.name then
+				table.insert(errors, "Transitions " .. tostring(byLabel[shown]) .. " and " .. tostring(t.name)
+					.. " have the same label: " .. tostring(shown))
+			end
+			byLabel[shown] = byLabel[shown] or t.name
 		end
 	end
 	if #errors > 0 then return { errors = errors, info = info } end
@@ -733,13 +759,30 @@ end
 -- Makes `wf` the workflow in use (nil: none) and replaces the lifecycle
 -- of a decision by its states. Called with the configured workflow when
 -- the library loads, before the schema of `dr` is built from the
--- lifecycle. A workflow with errors is refused: none is in use, and the
+-- lifecycle. A function is called once, here, and must return the
+-- workflow table; one that raises an error or returns something else is
+-- refused with that message. A workflow with errors is refused: none is in use, and the
 -- check says why.
 --
 -- Returns: the check, { errors, info }
 -----------------------------------------------------------------------
 function ITAM.useWorkflow(wf)
 	active = nil
+	if type(wf) == "function" then
+		local called, result = pcall(wf)
+		local problem = nil
+		if not called then
+			problem = "The workflow function failed: " .. tostring(result)
+		elseif type(result) ~= "table" then
+			problem = "The workflow function did not return a table"
+		end
+		if problem then
+			ITAM.applyDrStates(baseNames, baseByName)
+			ITAM.workflowCheck = { errors = { problem }, info = {} }
+			return ITAM.workflowCheck
+		end
+		wf = result
+	end
 	if wf == nil then
 		ITAM.applyDrStates(baseNames, baseByName)
 		ITAM.workflowCheck = { errors = {}, info = {} }
@@ -908,6 +951,134 @@ function ITAM.cond.isOwnerOr(role)
 		local me = nameOf(ctx.me)
 		if contains(identities(ctx.fm.owner), me) or contains(identities(ctx.fm[role]), me) then return true end
 		return false, "Only the owner or people in " .. role .. " can do this: ask one of them, or add yourself to " .. role .. ".", PERSON
+	end
+end
+
+-----------------------------------------------------------------------
+-- Combinators: ITAM.cond.all, any, none
+--
+-- `when` is a list and means AND. A combinator takes conditions and
+-- returns one, so they nest. All conditions are evaluated (no
+-- short-circuit; order never matters). An optional `reason` (string)
+-- and `info` (table) after the conditions replace the defaults:
+--
+--   all(...)   holds when every condition holds; reason: the first
+--              failing one; hidden when any failing one says `person`;
+--              offer: the first failing one that has one
+--   any(...)   holds when at least one holds; reason: the failing
+--              reasons joined with " Or: "; hidden when every failing
+--              one says `person`; offer: the first that has one
+--   none(...)  holds when none holds; `reason` is required (a condition
+--              that holds has no text), leaving it out is an error;
+--              `info` is what it returns (`person`, `offer`)
+-----------------------------------------------------------------------
+-----------------------------------------------------------------------
+-- splitCombinator(name, ...)
+--
+-- Splits the arguments into conditions, then an optional reason
+-- (string), then an optional info (table), in that order. Errors when
+-- an argument is not a condition or there is none. Returns conditions,
+-- reason, info.
+-----------------------------------------------------------------------
+local function splitCombinator(name, ...)
+	local args = { ... }
+	local n = select("#", ...)
+	local conditions = {}
+	local info, reason
+	if n > 0 and type(args[n]) == "table" then info = args[n]; n = n - 1 end
+	if n > 0 and type(args[n]) == "string" then reason = args[n]; n = n - 1 end
+	for i = 1, n do
+		if type(args[i]) ~= "function" then error("cond." .. name .. ": argument #" .. i .. " is not a condition") end
+		table.insert(conditions, args[i])
+	end
+	if #conditions == 0 then error("cond." .. name .. " needs at least one condition") end
+	return conditions, reason, info
+end
+
+-----------------------------------------------------------------------
+-- runAll(ctx, conditions): evaluates every condition without stopping.
+-- Returns a list of { ok, reason, info }.
+-----------------------------------------------------------------------
+local function runAll(ctx, conditions)
+	local results = {}
+	for _, condition in ipairs(conditions) do
+		ctx.refresh()
+		local ok, reason, info = condition(ctx)
+		table.insert(results, { ok = ok and true or false, reason = reason, info = type(info) == "table" and info or nil })
+	end
+	return results
+end
+
+-----------------------------------------------------------------------
+-- firstOffer(results): the offer of the first failing result that has
+-- one, or nil.
+-----------------------------------------------------------------------
+local function firstOffer(results)
+	for _, r in ipairs(results) do
+		if not r.ok and r.info and type(r.info.offer) == "table" then return r.info.offer end
+	end
+	return nil
+end
+
+-----------------------------------------------------------------------
+-- ITAM.cond.all(conditions..., [reason], [info])
+--
+-- Holds when every condition holds; see the block above. Returns
+-- function(ctx) -> ok, reason, info.
+-----------------------------------------------------------------------
+function ITAM.cond.all(...)
+	local conditions, reason, info = splitCombinator("all", ...)
+	return function(ctx)
+		local results = runAll(ctx, conditions)
+		local failed, person, first = false, false, nil
+		for _, r in ipairs(results) do
+			if not r.ok then
+				failed = true
+				first = first or (r.reason or "a condition does not hold")
+				if r.info and r.info.person then person = true end
+			end
+		end
+		if not failed then return true end
+		if info then return false, reason or first, info end
+		return false, reason or first, { person = person or nil, offer = firstOffer(results) }
+	end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.cond.any(conditions..., [reason], [info])
+--
+-- Holds when at least one condition holds; see the block above.
+-- Returns function(ctx) -> ok, reason, info.
+-----------------------------------------------------------------------
+function ITAM.cond.any(...)
+	local conditions, reason, info = splitCombinator("any", ...)
+	return function(ctx)
+		local results = runAll(ctx, conditions)
+		local reasons, everyPerson = {}, true
+		for _, r in ipairs(results) do
+			if r.ok then return true end
+			table.insert(reasons, r.reason or "a condition does not hold")
+			if not (r.info and r.info.person) then everyPerson = false end
+		end
+		if info then return false, reason or table.concat(reasons, " Or: "), info end
+		return false, reason or table.concat(reasons, " Or: "), { person = everyPerson or nil, offer = firstOffer(results) }
+	end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.cond.none(conditions..., reason, [info])
+--
+-- Holds when no condition holds; the reason is required. Returns
+-- function(ctx) -> ok, reason, info.
+-----------------------------------------------------------------------
+function ITAM.cond.none(...)
+	local conditions, reason, info = splitCombinator("none", ...)
+	if reason == nil then error("cond.none needs a reason: a condition that holds has no text of its own") end
+	return function(ctx)
+		for _, r in ipairs(runAll(ctx, conditions)) do
+			if r.ok then return false, reason, info end
+		end
+		return true
 	end
 end
 
@@ -1502,13 +1673,30 @@ local function attempt(run, transition)
 end
 
 -----------------------------------------------------------------------
+-- ITAM.labelOf(transitionName)
+--
+-- The text people see for a transition of the workflow in use: its
+-- `label`, else its name (the id). A name that is not there is its own
+-- text.
+-----------------------------------------------------------------------
+function ITAM.labelOf(transitionName)
+	if active then
+		for _, t in ipairs(active.transitions) do
+			if t.name == transitionName then return t.label or t.name end
+		end
+	end
+	return transitionName
+end
+
+-----------------------------------------------------------------------
 -- ITAM.genericQuestion(transitionName, page)
 --
 -- The question of a transition that has none of its own:
--- `<transition> "<page>"?` (also the label of the confirmation picker)
+-- `<label> "<page>"?` (also the label of the confirmation picker); a
+-- transition without a `label` is shown by its name
 -----------------------------------------------------------------------
 function ITAM.genericQuestion(transitionName, page)
-	return transitionName .. " \"" .. shortOf(page) .. "\"?"
+	return ITAM.labelOf(transitionName) .." \"" .. shortOf(page) .. "\"?"
 end
 
 -----------------------------------------------------------------------
@@ -1540,7 +1728,7 @@ end
 -- ITAM.available(name)
 --
 -- The manual transitions from the state of a page, for the bar and the
--- commands: a list of { name, to, ok, reason, hidden, offer, asOffer,
+-- commands: a list of { name, label, to, ok, reason, hidden, offer, asOffer,
 -- destructive, question }; `asOffer`: a blocked entry that is the button
 -- of its offer (the first of those offering the same page); `ok` false with the reason of the first condition that does
 -- not hold. All conditions are evaluated: `hidden` when a failing one is
@@ -1561,7 +1749,7 @@ function ITAM.available(name, opts)
 		if not t.auto and t.from == state then
 			local ctx = makeCtx(run, t)
 			local result = evaluate(ctx, t.when)
-			table.insert(list, { name = t.name, to = t.to, ok = result.ok, reason = result.reason,
+			table.insert(list, { name = t.name, label = t.label or t.name, to = t.to, ok = result.ok, reason = result.reason,
 				hidden = result.hidden, offer = result.offer, destructive = t.destructive == true,
 				question = result.ok and questionOf(ctx, t) or nil })
 		end
@@ -1701,6 +1889,53 @@ describe("allVoted", function(role) return { role = role or "deciders", votes = 
 describe("quorum", function(kind, role) return { role = role or "deciders", votes = true, vote = kind, label = labelOf("quorum", kind, role or "deciders") } end)
 describe("majority", function(kind, role) return { role = role or "deciders", votes = true, vote = kind, label = labelOf("majority", kind, role or "deciders") } end)
 
+-- all, any and none: the conditions they combine are their children, so that
+-- the roles and votes inside them are found (ITAM.infosOf) and the label names them
+-----------------------------------------------------------------------
+-- combinatorInfo(name)
+--
+-- The describer of a combinator: its conditions are the children and
+-- its label names them.
+-----------------------------------------------------------------------
+local function combinatorInfo(name)
+	return function(...)
+		local children, labels = {}, {}
+		for i = 1, select("#", ...) do
+			local arg = select(i, ...)
+			if type(arg) == "function" then
+				table.insert(children, arg)
+				table.insert(labels, ITAM.conditionLabel(arg))
+			end
+		end
+		return { children = children, label = name .. "(" .. table.concat(labels, ", ") .. ")" }
+	end
+end
+describe("all", combinatorInfo("all"))
+describe("any", combinatorInfo("any"))
+describe("none", combinatorInfo("none"))
+
+-----------------------------------------------------------------------
+-- ITAM.infosOf(conditions)
+--
+-- The descriptions of the conditions that have one, those inside all,
+-- any and none included (the combinator itself is not listed)
+-----------------------------------------------------------------------
+function ITAM.infosOf(conditions)
+	local infos = {}
+	local function walk(list)
+		for _, condition in ipairs(list or {}) do
+			local info = infoOf(condition)
+			if info and info.children then
+				walk(info.children)
+			elseif info then
+				table.insert(infos, info)
+			end
+		end
+	end
+	walk(conditions)
+	return infos
+end
+
 -----------------------------------------------------------------------
 -- ITAM.actionInfo
 --
@@ -1775,9 +2010,8 @@ function ITAM.rolesOf()
 	local roles = {}
 	if not active then return roles end
 	for _, t in ipairs(active.transitions) do
-		for _, condition in ipairs(t.when or {}) do
-			local info = infoOf(condition)
-			if info and info.role and not contains(roles, info.role) then table.insert(roles, info.role) end
+		for _, info in ipairs(ITAM.infosOf(t.when)) do
+			if info.role and not contains(roles, info.role) then table.insert(roles, info.role) end
 		end
 	end
 	return roles
@@ -1800,9 +2034,8 @@ function ITAM.progress(name)
 	local fm = parseFrontmatter(text)
 	for _, t in ipairs(active.transitions) do
 		if t.auto and t.from == fm.status then
-			for _, condition in ipairs(t.when or {}) do
-				local info = infoOf(condition)
-				if info and info.votes then
+			for _, info in ipairs(ITAM.infosOf(t.when)) do
+				if info.votes then
 					local people, votes, done = identities(fm[info.role]), validVotes(fm, text), 0
 					for _, person in ipairs(people) do
 						if votedBy(votes, person) then done = done + 1 end
@@ -1851,33 +2084,33 @@ ITAM.workflows.default = {
 		deprecated = { dot = "🟠", sealed = true },
 	},
 	transitions = {
-		{ name = "submit", from = "draft", to = "proposed",
+		{ name = "submit", label = "Submit", from = "draft", to = "proposed",
 			when = { cond.isOwnerOr("deciders"), cond.hasRole("deciders") },
 			actions = { act.assignId, act.resolve("deciders"), act.requestVotes("deciders") } },
-		{ name = "approve", from = "proposed", to = "proposed",
+		{ name = "approve", label = "Approve", from = "proposed", to = "proposed",
 			when = { cond.isIn("deciders"), cond.notYetVoted }, actions = { act.vote("approve") } },
-		{ name = "requestChanges", from = "proposed", to = "proposed",
+		{ name = "requestChanges", label = "Request changes", from = "proposed", to = "proposed",
 			when = { cond.isIn("deciders"), cond.notYetVoted }, actions = { act.vote("changes") } },
-		{ name = "reject", from = "proposed", to = "proposed",
+		{ name = "reject", label = "Reject", from = "proposed", to = "proposed",
 			when = { cond.isIn("deciders"), cond.notYetVoted }, actions = { act.vote("reject") } },
-		{ name = "rejectedFirst", from = "proposed", to = nil, auto = true,
+		{ name = "rejectedFirst", label = "Rejected, first version", from = "proposed", to = nil, auto = true,
 			when = { cond.anyVote("reject"), cond.noPageInForce }, actions = { act.deleteDraft { rounds = false } } },
-		{ name = "rejected", from = "proposed", to = "rejected", auto = true,
+		{ name = "rejected", label = "Rejected", from = "proposed", to = "rejected", auto = true,
 			when = { cond.anyVote("reject") }, actions = { act.archiveSelf("Decision/Archive/") } },
-		{ name = "toDraft", from = "proposed", to = "draft", auto = true,
+		{ name = "toDraft", label = "Changes requested", from = "proposed", to = "draft", auto = true,
 			when = { cond.anyVote("changes") }, actions = { act.archiveSelf("Decision/Archive/", "rejected"), act.newVersion } },
-		{ name = "accept", from = "proposed", to = "accepted", auto = true,
+		{ name = "accept", label = "Accepted", from = "proposed", to = "accepted", auto = true,
 			when = { cond.quorum("approve") },
 			actions = { act.archiveCurrent("Decision/Archive/", "superseded"), act.moveTo("Decision/Approved/"),
 				act.resolve("informed"), act.inform("informed") } },
-		{ name = "modify", from = "accepted", to = "draft",
+		{ name = "modify", label = "Modify", from = "accepted", to = "draft",
 			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft },
 			confirm = function(ctx)
 				local version = tonumber(parseFrontmatter(readText(ctx.page) or "").version) or 1
 				return "Start version " .. tostring(version + 1) .. " as a draft? This version stays in force."
 			end,
 			actions = { act.copyToDraft("Decision/Drafts/"), act.newVersion } },
-		{ name = "retire", from = "accepted", to = "deprecated",
+		{ name = "retire", label = "Retire", from = "accepted", to = "deprecated",
 			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft },
 			destructive = true,
 			confirm = "Retire this decision? It leaves force and moves to the archive.",
