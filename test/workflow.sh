@@ -1570,19 +1570,21 @@ check(ok, "approve: " .. tostring(why))
 ok, why = run("Decision/Drafts/CfgFn", "approve", BOB)
 check(ok, "approve by bob: " .. tostring(why))
 eq(get("Decision/Drafts/CfgFn"), nil, "the draft is gone")
-eq(fmOf("Decision/Approved/CfgFn").status, "accepted", "accepted, moved to Decision/Approved/")
+eq((fmOf("Decision/Approved/CfgFn") or {}).status, "accepted", "accepted, moved to Decision/Approved/")
 ok, why = run("Decision/Approved/CfgFn", "retire")
 check(ok, "retire: " .. tostring(why))
 eq(get("Decision/Approved/CfgFn"), nil, "retired: gone from Decision/Approved/")
-eq(fmOf("Decision/Archive/CfgFn").status, "deprecated", "retired: in the archive")
+eq((fmOf("Decision/Archive/CfgFn v1") or {}).status, "deprecated", "retired: in the archive as v1")
 clean("CfgFn")
--- config.set hands copies to the function: refused with the message
+-- config.set hands copies to the function: refused with the message. Read it as ITAM does, through
+-- ITAM.config(): config.get("itam.dr.workflow") returns another wrapper whose text has no [native code]
 local set = pcall(config.set, "itam.dr.workflow", build)
-if set and ITAM.isCopyingFunction(config.get("itam.dr.workflow")) then
-	result = ITAM.useWorkflow(ITAM.config().dr.workflow)
-	check(#result.errors == 1 and string.find(result.errors[1], "config.setLuaValue", 1, true), "refused with the message: " .. table.concat(result.errors, "|"))
-	eq(ITAM.workflow(), nil, "none in use")
-end
+check(set, "config.set takes the workflow function")
+local copied = ITAM.config().dr.workflow
+check(ITAM.isCopyingFunction(copied), "the function from config.set is recognised: " .. tostring(copied))
+result = ITAM.useWorkflow(copied)
+check(#result.errors == 1 and string.find(result.errors[1], "config.setLuaValue", 1, true), "refused with the message: " .. table.concat(result.errors, "|"))
+eq(ITAM.workflow(), nil, "none in use")
 -- restore
 pcall(config.set, "itam.dr.workflow", nil)
 ITAM.useWorkflow(ITAM.workflows.default)
