@@ -1551,6 +1551,45 @@ wipe("Decision/Drafts/Fe")
 ITAM.useWorkflow(ITAM.workflows.default)
 '
 
+case_ "the workflow function set in the configuration: setLuaValue works, config.set is refused" '
+local function build() return ITAM.workflows.default end
+-- the configuration hands a Lua function to useWorkflow as it is
+local c0 = ITAM.config
+ITAM.config = function() local cfg = c0() cfg.dr.workflow = build return cfg end
+local fn = ITAM.config().dr.workflow
+ITAM.config = c0
+check(not ITAM.isCopyingFunction(fn), "a Lua function is not a copying one: " .. tostring(fn))
+local result = ITAM.useWorkflow(fn)
+eq(#result.errors, 0, "the function from the configuration is valid: " .. table.concat(result.errors, "|"))
+clean("CfgFn")
+put("Decision/Drafts/CfgFn", draftText("@" .. ME .. ", @bob"))
+local ok, why = run("Decision/Drafts/CfgFn", "submit")
+check(ok, "submit: " .. tostring(why))
+ok, why = run("Decision/Drafts/CfgFn", "approve")
+check(ok, "approve: " .. tostring(why))
+ok, why = run("Decision/Drafts/CfgFn", "approve", BOB)
+check(ok, "approve by bob: " .. tostring(why))
+eq(get("Decision/Drafts/CfgFn"), nil, "the draft is gone")
+eq((fmOf("Decision/Approved/CfgFn") or {}).status, "accepted", "accepted, moved to Decision/Approved/")
+ok, why = run("Decision/Approved/CfgFn", "retire")
+check(ok, "retire: " .. tostring(why))
+eq(get("Decision/Approved/CfgFn"), nil, "retired: gone from Decision/Approved/")
+eq((fmOf("Decision/Archive/CfgFn v1") or {}).status, "deprecated", "retired: in the archive as v1")
+clean("CfgFn")
+-- config.set hands copies to the function: refused with the message. Read it as ITAM does, through
+-- ITAM.config(): config.get("itam.dr.workflow") returns another wrapper whose text has no [native code]
+local set = pcall(config.set, "itam.dr.workflow", build)
+check(set, "config.set takes the workflow function")
+local copied = ITAM.config().dr.workflow
+check(ITAM.isCopyingFunction(copied), "the function from config.set is recognised: " .. tostring(copied))
+result = ITAM.useWorkflow(copied)
+check(#result.errors == 1 and string.find(result.errors[1], "config.setLuaValue", 1, true), "refused with the message: " .. table.concat(result.errors, "|"))
+eq(ITAM.workflow(), nil, "none in use")
+-- restore
+pcall(config.set, "itam.dr.workflow", nil)
+ITAM.useWorkflow(ITAM.workflows.default)
+'
+
 echo
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]

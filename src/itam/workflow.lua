@@ -753,6 +753,39 @@ function ITAM.checkWorkflow(wf)
 	return { errors = errors, info = info, unreachable = unreachable }
 end
 
+ITAM.copyingMessage = 'dr.workflow was set with config.set, which hands copies to its functions: '
+	.. 'set it with config.setLuaValue("itam.dr.workflow", …)'
+
+-----------------------------------------------------------------------
+-- ITAM.isCopyingFunction(f)
+--
+-- True for a function that config.set turned into a JS wrapper: its
+-- calls convert tables to JS and back, so they work on copies. Only
+-- that one text is recognised; if SilverBullet changes it, the guard
+-- is off and a correct workflow is never refused.
+-----------------------------------------------------------------------
+function ITAM.isCopyingFunction(f)
+	return type(f) == "function" and string.find(tostring(f), "[native code]", 1, true) ~= nil
+end
+
+-----------------------------------------------------------------------
+-- ITAM.hasCopyingFunction(wf)
+--
+-- True when a condition, action or confirm of a transition is such a
+-- wrapper (a plain table set with config.set).
+-----------------------------------------------------------------------
+function ITAM.hasCopyingFunction(wf)
+	for _, t in ipairs(wf.transitions or {}) do
+		if ITAM.isCopyingFunction(t.confirm) then return true end
+		for _, key in ipairs({ "when", "actions" }) do
+			for _, entry in ipairs(t[key] or {}) do
+				if ITAM.isCopyingFunction(entry) then return true end
+			end
+		end
+	end
+	return false
+end
+
 -----------------------------------------------------------------------
 -- ITAM.useWorkflow(wf)
 --
@@ -768,6 +801,11 @@ end
 -----------------------------------------------------------------------
 function ITAM.useWorkflow(wf)
 	active = nil
+	if type(wf) == "function" and ITAM.isCopyingFunction(wf) then
+		ITAM.applyDrStates(baseNames, baseByName)
+		ITAM.workflowCheck = { errors = { ITAM.copyingMessage }, info = {} }
+		return ITAM.workflowCheck
+	end
 	if type(wf) == "function" then
 		local called, result = pcall(wf)
 		local problem = nil
@@ -789,6 +827,9 @@ function ITAM.useWorkflow(wf)
 		return ITAM.workflowCheck
 	end
 	local check = ITAM.checkWorkflow(wf)
+	if #check.errors == 0 and ITAM.hasCopyingFunction(wf) then
+		check = { errors = { ITAM.copyingMessage }, info = {} }
+	end
 	ITAM.workflowCheck = check
 	if #check.errors > 0 then
 		ITAM.applyDrStates(baseNames, baseByName)
