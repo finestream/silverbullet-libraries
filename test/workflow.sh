@@ -1176,6 +1176,57 @@ end
 ITAM.bar.modified()
 ITAM.bar.invoke = invoke0
 check(get(name) == nil, "retire: the moved page is not written back")
+-- the same change twice: the second text equals the first (same text, same place)
+local function sameChange()
+	local s = editor.getText()
+	editor.replaceRange(#s, #s, "CHANGE\n")
+end
+clean("Qe")
+put(name, base)
+ITAM.seal(name)
+put("Decision/Drafts/Qe", string.gsub(string.gsub(base, "accepted", "draft"), "version: 3", "version: 4"))
+open(name)
+ITAM.bar.load(name)
+t = editor.getText()
+editor.replaceRange(#t, #t, "CHANGE\n")
+ITAM.bar.pick = function(s)
+	sameChange()
+	ITAM.bar.modified()
+	return nil
+end
+ITAM.bar.modified()
+eq(editor.getText(), base, "same letter, blocked: the page has its sealed text after Escape")
+eq(ITAM.sealState(name), "sealed", "same letter, blocked: the seal matches")
+-- same letter, allowed modify: Cancel
+wipe("Decision/Drafts/Qe")
+ITAM.bar.load(name)
+t = editor.getText()
+editor.replaceRange(#t, #t, "CHANGE\n")
+ITAM.bar.confirm = function() sameChange() ITAM.bar.modified() return false end
+ITAM.bar.modified()
+eq(editor.getText(), base, "same letter, Cancel: the page has its sealed text")
+eq(ITAM.sealState(name), "sealed", "same letter, Cancel: still sealed")
+-- same letter, allowed modify: picked
+ITAM.bar.load(name)
+t = editor.getText()
+editor.replaceRange(#t, #t, "CHANGE\n")
+ITAM.bar.confirm = function() sameChange() ITAM.bar.modified() return true end
+ITAM.bar.modified()
+draft = get("Decision/Drafts/Qe")
+check(draft ~= nil and string.find(draft, "CHANGE", 1, true), "same letter, Modify: the draft holds the change")
+eq(get(name), base, "same letter, Modify: the page in force has its sealed text")
+eq(ITAM.sealState(name), "sealed", "same letter, Modify: the seal matches")
+-- a refused run puts the change back on purpose: it is not restored
+wipe("Decision/Drafts/Qe")
+ITAM.bar.load(name)
+t = editor.getText()
+editor.replaceRange(#t, #t, "CHANGE\n")
+ITAM.bar.confirm = function() return true end
+local run0 = ITAM.run
+ITAM.run = function() return false, "refused for the test" end
+ITAM.bar.modified()
+ITAM.run = run0
+eq(editor.getText(), base .. "CHANGE\n", "refused run: the page keeps the change")
 ITAM.bar.go, ITAM.bar.confirm, ITAM.bar.pick = go0, confirm0, pick0
 ITAM.bar.quiet = false
 clean("Qe")

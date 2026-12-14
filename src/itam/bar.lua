@@ -262,7 +262,9 @@ end
 -- change is not kept (the page is back to its sealed text before any
 -- picker is shown); when the run is refused the change is put back.
 --
--- Returns: true, or false and the reason
+-- Returns: true, or false and the reason; a third value `true` only when
+-- the run was refused and opts.change was put back on purpose (the
+-- typing handler keeps that text and restores the sealed text otherwise).
 -----------------------------------------------------------------------
 function ITAM.bar.invoke(name, transitionName, opts)
 	opts = opts or {}
@@ -299,8 +301,13 @@ function ITAM.bar.invoke(name, transitionName, opts)
 	local ok, why, page = ITAM.run(name, transitionName)
 	busy = was
 	if not ok then
-		if opts.change then ITAM.io.write(name, opts.change) end
+		local kept = false
+		if opts.change then
+			ITAM.io.write(name, opts.change)
+			kept = true
+		end
 		notify("ITAM: " .. shown .. " refused: " .. tostring(why), "error")
+		if kept then return false, why, true end
 		return false, why
 	end
 	notify("ITAM: " .. shown .. " done", "info")
@@ -459,19 +466,22 @@ function ITAM.bar.modified()
 	busy = true
 	ITAM.io.write(name, base)
 	local transition = ITAM.bar.draftMaking(base)
+	local keptChange = false
 	if transition then
-		pcall(ITAM.bar.invoke, name, transition.name, { change = changed, base = base })
+		-- pcall: ok, then invoke's results (ok, reason, kept)
+		local _, _, _, put = pcall(ITAM.bar.invoke, name, transition.name, { change = changed, base = base })
+		keptChange = put == true
 	else
 		notify("ITAM: this page is sealed in state " .. tostring(ITAM.io.frontmatter(base).status) .. "; the change is not kept", "error")
 	end
 	-- a change made while the question was open is not kept: a page that is still sealed, with the
 	-- seal it had, gets its sealed text back (also when the editor has gone on to the draft)
-	-- (a refused run puts `changed` back on purpose: that text stays)
+	-- (a refused run puts `changed` back on purpose: invoke signals it with a third return value)
 	pcall(function()
 		local after = ITAM.sealOf(name)
 		if sealBefore and after and after.sha256 == sealBefore then
 			local now = ITAM.io.read(name)
-			if now and now ~= base and now ~= changed then ITAM.io.write(name, base) end
+			if now and now ~= base and not keptChange then ITAM.io.write(name, base) end
 		end
 	end)
 	busy = false
