@@ -972,6 +972,14 @@ end
 --              that holds has no text), leaving it out is an error;
 --              `info` is what it returns (`person`, `offer`)
 -----------------------------------------------------------------------
+-----------------------------------------------------------------------
+-- splitCombinator(name, ...)
+--
+-- Splits the arguments into conditions, then an optional reason
+-- (string), then an optional info (table), in that order. Errors when
+-- an argument is not a condition or there is none. Returns conditions,
+-- reason, info.
+-----------------------------------------------------------------------
 local function splitCombinator(name, ...)
 	local args = { ... }
 	local n = select("#", ...)
@@ -987,7 +995,10 @@ local function splitCombinator(name, ...)
 	return conditions, reason, info
 end
 
--- every condition, without stopping: a list of { ok, reason, info }
+-----------------------------------------------------------------------
+-- runAll(ctx, conditions): evaluates every condition without stopping.
+-- Returns a list of { ok, reason, info }.
+-----------------------------------------------------------------------
 local function runAll(ctx, conditions)
 	local results = {}
 	for _, condition in ipairs(conditions) do
@@ -998,6 +1009,10 @@ local function runAll(ctx, conditions)
 	return results
 end
 
+-----------------------------------------------------------------------
+-- firstOffer(results): the offer of the first failing result that has
+-- one, or nil.
+-----------------------------------------------------------------------
 local function firstOffer(results)
 	for _, r in ipairs(results) do
 		if not r.ok and r.info and type(r.info.offer) == "table" then return r.info.offer end
@@ -1005,6 +1020,12 @@ local function firstOffer(results)
 	return nil
 end
 
+-----------------------------------------------------------------------
+-- ITAM.cond.all(conditions..., [reason], [info])
+--
+-- Holds when every condition holds; see the block above. Returns
+-- function(ctx) -> ok, reason, info.
+-----------------------------------------------------------------------
 function ITAM.cond.all(...)
 	local conditions, reason, info = splitCombinator("all", ...)
 	return function(ctx)
@@ -1023,6 +1044,12 @@ function ITAM.cond.all(...)
 	end
 end
 
+-----------------------------------------------------------------------
+-- ITAM.cond.any(conditions..., [reason], [info])
+--
+-- Holds when at least one condition holds; see the block above.
+-- Returns function(ctx) -> ok, reason, info.
+-----------------------------------------------------------------------
 function ITAM.cond.any(...)
 	local conditions, reason, info = splitCombinator("any", ...)
 	return function(ctx)
@@ -1038,6 +1065,12 @@ function ITAM.cond.any(...)
 	end
 end
 
+-----------------------------------------------------------------------
+-- ITAM.cond.none(conditions..., reason, [info])
+--
+-- Holds when no condition holds; the reason is required. Returns
+-- function(ctx) -> ok, reason, info.
+-----------------------------------------------------------------------
 function ITAM.cond.none(...)
 	local conditions, reason, info = splitCombinator("none", ...)
 	if reason == nil then error("cond.none needs a reason: a condition that holds has no text of its own") end
@@ -1858,6 +1891,12 @@ describe("majority", function(kind, role) return { role = role or "deciders", vo
 
 -- all, any and none: the conditions they combine are their children, so that
 -- the roles and votes inside them are found (ITAM.infosOf) and the label names them
+-----------------------------------------------------------------------
+-- combinatorInfo(name)
+--
+-- The describer of a combinator: its conditions are the children and
+-- its label names them.
+-----------------------------------------------------------------------
 local function combinatorInfo(name)
 	return function(...)
 		local children, labels = {}, {}
