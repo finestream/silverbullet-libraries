@@ -337,13 +337,19 @@ calls it once, while it loads, after the building blocks exist and before
 anything is built from the workflow. The result is checked like a table. A
 function that raises an error or returns no table refuses the workflow; the
 message is printed and shown on the detection page. `"default"` and a plain table
-keep working. This is the default workflow, to copy and change:
+keep working. This is the default workflow, to copy and change.
+
+**Set it with `config.setLuaValue`, not inside `config.set`.** `config.set` converts
+its value to JS, and a function in it comes back as a JS wrapper whose calls copy
+every table they receive or return: an action that changes `ctx` (the page after a
+move) would change a copy. `config.setLuaValue` keeps the value as Lua. The same
+holds for a plain table that contains functions (conditions, actions, `confirm`).
+ITAM refuses a workflow set the other way, with the message
+`dr.workflow was set with config.set, which hands copies to its functions: set it with config.setLuaValue("itam.dr.workflow", …)`.
+Put the call after the `config.set { itam = … }` block.
 
 ```lua
-config.set {
-  itam = {
-    dr = {
-      workflow = function()
+config.setLuaValue("itam.dr.workflow", function()
         local cond, act = ITAM.cond, ITAM.actions
         return {
           states = {
@@ -390,10 +396,7 @@ config.set {
               actions = { act.moveTo("Decision/Archive/", true), act.relink } },
           },
         }
-      end,
-    },
-  },
-}
+end)
 ```
 
 #### roles and area defaults

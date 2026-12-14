@@ -1551,6 +1551,40 @@ wipe("Decision/Drafts/Fe")
 ITAM.useWorkflow(ITAM.workflows.default)
 '
 
+case_ "the workflow function set in the configuration: setLuaValue works, config.set is refused" '
+local original = config.get("itam.dr.workflow")
+local function build() return ITAM.workflows.default end
+-- setLuaValue keeps the function as Lua
+config.setLuaValue("itam.dr.workflow", build)
+local fn = config.get("itam.dr.workflow")
+check(not ITAM.isCopyingFunction(fn), "setLuaValue keeps a Lua function: " .. tostring(fn))
+local result = ITAM.useWorkflow(ITAM.config().dr.workflow)
+eq(#result.errors, 0, "the function from the configuration is valid: " .. table.concat(result.errors, "|"))
+clean("CfgFn")
+put("Decision/Drafts/CfgFn", draftText())
+local ok, why = run("Decision/Drafts/CfgFn", "submit")
+check(ok, "submit: " .. tostring(why))
+ok, why = run("Decision/Drafts/CfgFn", "approve")
+check(ok, "approve: " .. tostring(why))
+eq(get("Decision/Drafts/CfgFn"), nil, "the draft is gone")
+eq(fmOf("Decision/Approved/CfgFn").status, "accepted", "accepted, moved to Decision/Approved/")
+ok, why = run("Decision/Approved/CfgFn", "retire")
+check(ok, "retire: " .. tostring(why))
+eq(get("Decision/Approved/CfgFn"), nil, "retired: gone from Decision/Approved/")
+eq(fmOf("Decision/Archive/CfgFn").status, "deprecated", "retired: in the archive")
+clean("CfgFn")
+-- config.set hands copies to the function: refused with the message
+config.set { itam = { dr = { workflow = build } } }
+if ITAM.isCopyingFunction(config.get("itam.dr.workflow")) then
+	result = ITAM.useWorkflow(ITAM.config().dr.workflow)
+	check(#result.errors == 1 and string.find(result.errors[1], "config.setLuaValue", 1, true), "refused with the message: " .. table.concat(result.errors, "|"))
+	eq(ITAM.workflow(), nil, "none in use")
+end
+-- restore
+if original ~= nil then config.setLuaValue("itam.dr.workflow", original) else config.setLuaValue("itam.dr.workflow", "default") end
+ITAM.useWorkflow(ITAM.workflows.default)
+'
+
 echo
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]
