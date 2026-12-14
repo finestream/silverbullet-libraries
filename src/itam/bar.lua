@@ -16,7 +16,7 @@
 --              first manual transition from the state to a state that
 --              is not sealed) and runs the same code, ITAM.bar.invoke,
 --              with the change; the sealed page keeps its text
---   commands   `ITAM: <transition name>` for every manual transition,
+--   commands   `ITAM: <transition label>` (the name without a label) for every manual transition,
 --              doing what the button does
 --
 -- Nothing here names a state, a transition or a role: all of it comes
@@ -70,7 +70,7 @@ end
 -- Returns: nil when the page is not a decision of the workflow, else
 -- { page, state, dot, version, seal ("sealed", "changed", "unsealed"),
 --   roles = { { role, people } }, progress = { text, role, ... } or nil,
---   buttons = { { name, to, ok, reason, hidden, offer } } } (the
+--   buttons = { { name, label, to, ok, reason, hidden, offer } } } (the
 --   transitions hidden for this person are left out; a button that is
 --   not `ok` is blocked)
 -----------------------------------------------------------------------
@@ -149,7 +149,9 @@ end
 -----------------------------------------------------------------------
 function ITAM.bar.confirmOptions(question, page, transitionName, destructive)
 	local label = ITAM.genericQuestion(transitionName, page)
-	local option = { name = transitionName, description = "Run " .. transitionName, orderId = 1 }
+	local shown = ITAM.labelOf(transitionName)
+	-- `name` is the text shown; `transition` the id, which confirm compares
+	local option = { name = shown, transition = transitionName, description = "Run " .. shown, orderId = 1 }
 	if destructive then option.prefix = "⚠ " end
 	return {
 		label = label,
@@ -172,7 +174,7 @@ end
 -----------------------------------------------------------------------
 function ITAM.bar.confirm(question, transitionName, page, destructive)
 	local picked = ITAM.bar.pick(ITAM.bar.confirmOptions(question, page, transitionName, destructive))
-	return picked ~= nil and picked.name == transitionName
+	return picked ~= nil and picked.transition == transitionName
 end
 
 -----------------------------------------------------------------------
@@ -191,7 +193,7 @@ function ITAM.bar.blockedOptions(entry)
 		table.insert(options, { name = entry.offer.name, description = entry.offer.page, orderId = 0 })
 	end
 	table.insert(options, { name = "Cancel", description = "Do nothing", orderId = 1 })
-	return { label = entry.name .. " is not possible yet", help = ITAM.bar.escape(entry.reason), options = options }
+	return { label = (entry.label or entry.name) .. " is not possible yet", help = ITAM.bar.escape(entry.reason), options = options }
 end
 
 -----------------------------------------------------------------------
@@ -264,6 +266,8 @@ end
 -----------------------------------------------------------------------
 function ITAM.bar.invoke(name, transitionName, opts)
 	opts = opts or {}
+	-- what the notifications call the transition
+	local shown = ITAM.labelOf(transitionName)
 	local entry = nil
 	for _, candidate in ipairs(ITAM.available(name)) do
 		if candidate.name == transitionName then entry = candidate end
@@ -272,13 +276,13 @@ function ITAM.bar.invoke(name, transitionName, opts)
 		local text = ITAM.io.read(name)
 		local reason = "the page " .. tostring(name) .. " does not exist"
 		if text then
-			reason = transitionName .. " is not available in state " .. tostring(ITAM.io.frontmatter(text).status)
+			reason = shown .. " is not available in state " .. tostring(ITAM.io.frontmatter(text).status)
 		end
-		notify("ITAM: " .. transitionName .. " refused: " .. reason, "error")
+		notify("ITAM: " .. shown .. " refused: " .. reason, "error")
 		return false, reason
 	end
 	if entry.hidden then
-		notify("ITAM: " .. transitionName .. " refused: " .. tostring(entry.reason), "error")
+		notify("ITAM: " .. shown .. " refused: " .. tostring(entry.reason), "error")
 		return false, entry.reason
 	end
 	if not entry.ok then
@@ -296,10 +300,10 @@ function ITAM.bar.invoke(name, transitionName, opts)
 	busy = was
 	if not ok then
 		if opts.change then ITAM.io.write(name, opts.change) end
-		notify("ITAM: " .. transitionName .. " refused: " .. tostring(why), "error")
+		notify("ITAM: " .. shown .. " refused: " .. tostring(why), "error")
 		return false, why
 	end
-	notify("ITAM: " .. transitionName .. " done", "info")
+	notify("ITAM: " .. shown .. " done", "info")
 	local carried = opts.change ~= nil and opts.base ~= nil and page ~= nil and page ~= name
 	if carried then carryOver(page, opts.base, opts.change) end
 	-- the run may have sent the editor away from a page it deleted (workflow.lua, ITAM.leave)
@@ -340,10 +344,10 @@ function ITAM.bar.render(name)
 		-- a blocked button takes the click, so it is muted, not disabled; one with an offer is the
 		-- offer's button: normal, labelled with the offer, the reason as its tooltip
 		local attributes = {
-			title = button.reason or button.name,
+			title = button.reason or button.label or button.name,
 			onclick = function() ITAM.bar.invoke(name, button.name) end,
 		}
-		local label = button.name
+		local label = button.label or button.name
 		if button.asOffer then
 			-- the offer itself, not the transition: straight to the page, nothing written
 			label = button.offer.name
@@ -485,13 +489,13 @@ if ITAM.workflow() then
 	for _, transition in ipairs(ITAM.workflow().transitions) do
 		if not transition.auto and not seen[transition.name] then
 			seen[transition.name] = true
-			local label = transition.name
+			local id = transition.name
 			command.define {
-				name = "ITAM: " .. label,
+				name = "ITAM: " .. (transition.label or id),
 				run = function()
 					local page = ITAM.io.open()
 					if not page then return end
-					ITAM.bar.invoke(page, label)
+					ITAM.bar.invoke(page, id)
 				end,
 			}
 		end

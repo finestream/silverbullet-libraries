@@ -297,7 +297,7 @@ function ITAM.drLifecycleText(wf)
 	mentioned[names[1]] = true
 	local count = {}
 	for _, t in ipairs(wf.transitions) do
-		local label = inert(t.name)
+		local label = inert(t.label or t.name)
 		if t.auto then
 			count[t.from] = (count[t.from] or 0) + 1
 			label = "(auto " .. count[t.from] .. ") " .. label

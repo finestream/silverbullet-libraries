@@ -776,10 +776,11 @@ ITAM.bar.quiet = true
 local confirm0, pick0, go0 = ITAM.bar.confirm, ITAM.bar.pick, ITAM.bar.go
 -- confirmOptions: Cancel first
 local spec = ITAM.bar.confirmOptions("Retire this decision?", "Decision/Approved/Pk", "retire")
-eq(spec.label, "retire \"Pk\"?", "the label is the generic question")
+eq(spec.label, "Retire \"Pk\"?", "the label is the generic question")
 eq(spec.help, "Retire this decision?", "the help text is the configured question")
 eq(spec.options[1].name, "Cancel", "Cancel first")
-eq(spec.options[2].name, "retire", "then the transition")
+eq(spec.options[2].name, "Retire", "then the transition, by its label")
+eq(spec.options[2].transition, "retire", "and its id")
 check(spec.options[1].orderId < spec.options[2].orderId, "Cancel has the lower orderId")
 -- the default confirm: only the transition option runs it
 local picked = nil
@@ -788,7 +789,7 @@ picked = { name = "Cancel" }
 eq(ITAM.bar.confirm("Q?", "retire", "Decision/Approved/Pk"), false, "Cancel does not confirm")
 picked = nil
 eq(ITAM.bar.confirm("Q?", "retire", "Decision/Approved/Pk"), false, "Escape does not confirm")
-picked = { name = "retire" }
+picked = { name = "Retire", transition = "retire" }
 eq(ITAM.bar.confirm("Q?", "retire", "Decision/Approved/Pk"), true, "the transition option confirms")
 -- retire through invoke: Cancel runs nothing, the transition runs it
 clean("Pk")
@@ -806,7 +807,7 @@ local hidden = {}
 for _, b in ipairs(ITAM.available(name, { me = BOB })) do hidden[b.name] = b.hidden end
 eq(hidden.modify, true, "modify is hidden for bob")
 eq(hidden.retire, true, "retire is hidden for bob")
-picked = { name = "retire" }
+picked = { name = "Retire", transition = "retire" }
 ok, why = ITAM.bar.invoke(name, "retire")
 check(ok, "retire after picking it: " .. tostring(why))
 clean("Pk")
@@ -852,7 +853,7 @@ eq(yaml.stringify(ITAM.io.readSeals()), sealsBefore, "nothing written to the sea
 went = nil
 ok, why = ITAM.bar.invoke(name, "modify")
 check(not ok, "blocked modify does not run")
-eq(seen and seen.label, "modify is not possible yet", "the command shows the blocked picker")
+eq(seen and seen.label, "Modify is not possible yet", "the command shows the blocked picker")
 eq(seen and seen.options[1].name, "Continue working on version 1", "the offer is first")
 eq(went, nil, "Cancel: go is not called")
 ITAM.bar.pick = function(s) return { name = "Continue working on version 1" } end
@@ -863,7 +864,7 @@ eq(get(name), textBefore, "still nothing written to the page")
 went = nil
 ITAM.bar.pick = function(s) seen = s return { name = "Cancel" } end
 ITAM.bar.invoke(name, "retire")
-eq(seen and seen.label, "retire is not possible yet", "the label of the blocked picker")
+eq(seen and seen.label, "Retire is not possible yet", "the label of the blocked picker")
 check(seen and string.find(seen.help or "", "open as a draft", 1, true), "the help text is the reason")
 eq(seen and seen.options[1].name, "Continue working on version 1", "the offer comes first")
 eq(seen and seen.options[2].name, "Cancel", "then Cancel")
@@ -948,7 +949,7 @@ local rseen = nil
 ITAM.bar.pick = function(s) rseen = s return { name = "Cancel" } end
 local rok = ITAM.bar.invoke(rname, "retire")
 check(not rok and get(rname) ~= nil and yaml.stringify(ITAM.io.readSeals()) == rs, "destructive retire: Cancel writes nothing")
-check(rseen and rseen.options[2].name == "retire" and rseen.options[2].prefix == "⚠ " and not string.find(rseen.label, "⚠", 1, true), "retire is destructive: prefix on its option")
+check(rseen and rseen.options[2].name == "Retire" and rseen.options[2].transition == "retire" and rseen.options[2].prefix == "⚠ " and not string.find(rseen.label, "⚠", 1, true), "retire is destructive: prefix on its option")
 -- the check
 local function errors(wf) return table.concat(ITAM.checkWorkflow(wf).errors, "|") end
 local st = { a = {}, b = {} }
@@ -1007,7 +1008,7 @@ ITAM.bar.modified()
 eq(#calls, 1, "the first change calls invoke once")
 eq(calls[1] and calls[1].transition, "modify", "with the draft-making transition")
 check(calls[1] and calls[1].change and string.find(calls[1].change, "CHANGE", 1, true), "with the change")
-eq(picked and picked.label, "modify is not possible yet", "the blocked picker is asked")
+eq(picked and picked.label, "Modify is not possible yet", "the blocked picker is asked")
 eq(picked and picked.options[1].name, "Continue working on version 4", "the offer is first")
 eq(textAtPick, base, "the sealed text is back before the picker is asked")
 eq(went, nil, "Cancel (nil): the editor stays")
@@ -1189,14 +1190,14 @@ check(text ~= nil, "a diagram")
 local function has(part, message) check(string.find(text, part, 1, true), (message or part) .. " in: " .. tostring(text)) end
 has("stateDiagram-v2")
 has("[*] --> draft")
-has("draft --> proposed : submit [isOwnerOr(deciders), hasRole(deciders)]")
-has("proposed --> proposed : approve [isIn(deciders), notYetVoted]")
-has("proposed --> [*] : (auto 1) rejectedFirst [anyVote(reject), noPageInForce]")
-has("proposed --> rejected : (auto 2) rejected [anyVote(reject)]")
-has("proposed --> draft : (auto 3) toDraft [anyVote(changes)]")
-has("proposed --> accepted : (auto 4) accept [quorum(approve, deciders)]")
-has("accepted --> draft : modify [isOwnerOr(deciders), noOpenDraft]")
-has("accepted --> deprecated : retire [isOwnerOr(deciders), noOpenDraft]")
+has("draft --> proposed : Submit [isOwnerOr(deciders), hasRole(deciders)]")
+has("proposed --> proposed : Approve [isIn(deciders), notYetVoted]")
+has("proposed --> [*] : (auto 1) Rejected, first version [anyVote(reject), noPageInForce]")
+has("proposed --> rejected : (auto 2) Rejected [anyVote(reject)]")
+has("proposed --> draft : (auto 3) Changes requested [anyVote(changes)]")
+has("proposed --> accepted : (auto 4) Accepted [quorum(approve, deciders)]")
+has("accepted --> draft : Modify [isOwnerOr(deciders), noOpenDraft]")
+has("accepted --> deprecated : Retire [isOwnerOr(deciders), noOpenDraft]")
 has("note right of superseded : reached by archiveCurrent(Decision/Archive/, superseded) in accept")
 has("note right of rejected : reached by archiveSelf(Decision/Archive/, rejected) in toDraft")
 check(not string.find(text, "classDef", 1, true), "no problem in the default workflow")
@@ -1375,6 +1376,166 @@ check(view.drawn and string.find(view.drawn, "stateDiagram-v2", 1, true), "merma
 mermaid = nil
 view = ITAM.views.drLifecycle()
 check(view.drawn == nil and view.html ~= nil or view.markdown ~= nil or view.drawn == nil, "without mermaid the source stays")
+'
+
+case_ "the workflow as a function: called once, an error, an invalid result" '
+local calls = 0
+local result = ITAM.useWorkflow(function()
+	calls = calls + 1
+	local cond = ITAM.cond
+	return { states = { a = {}, b = {} }, transitions = { { name = "go", from = "a", to = "b", when = { cond.isOwner } } } }
+end)
+eq(calls, 1, "the function is called once")
+eq(#result.errors, 0, "a valid result is used")
+check(ITAM.workflow() ~= nil and ITAM.workflow().transitions[1].name == "go", "the workflow of the function is in use")
+ITAM.workflow()
+ITAM.available("Decision/Drafts/Nothing")
+eq(calls, 1, "using it does not call the function again")
+-- a function that raises an error
+result = ITAM.useWorkflow(function() error("boom") end)
+check(#result.errors == 1 and string.find(result.errors[1], "boom", 1, true), "the error message is the refusal: " .. table.concat(result.errors, "|"))
+eq(ITAM.workflow(), nil, "an error: none in use")
+-- no table
+result = ITAM.useWorkflow(function() return "default" end)
+check(#result.errors == 1 and string.find(result.errors[1], "did not return a table", 1, true), "a non-table is refused: " .. table.concat(result.errors, "|"))
+eq(ITAM.workflow(), nil, "a non-table: none in use")
+-- an invalid workflow is refused as the same table is
+local bad = { states = { a = {} }, transitions = { { name = "t", from = "a", to = "nope" } } }
+local asTable = table.concat(ITAM.checkWorkflow(bad).errors, "|")
+result = ITAM.useWorkflow(function() return bad end)
+eq(table.concat(result.errors, "|"), asTable, "the same errors as the table")
+check(asTable ~= "", "and there are some")
+eq(ITAM.workflow(), nil, "an invalid result: none in use")
+-- config keeps a function and does not call it
+local fn = function() calls = calls + 100 return bad end
+local c0 = ITAM.config
+ITAM.config = function() local cfg = c0() cfg.dr.workflow = fn return cfg end
+ITAM.config()
+ITAM.config()
+ITAM.config = c0
+eq(calls, 1, "ITAM.config does not call the function")
+ITAM.useWorkflow(ITAM.workflows.default)
+'
+
+case_ "label: bar, picker, command text, diagram, check" '
+local wf = { states = { a = {}, b = { sealed = true } }, transitions = {
+	{ name = "go", label = "Go ahead", from = "a", to = "b", confirm = "Sure?" },
+	{ name = "plain", from = "b", to = "b" },
+} }
+eq(#ITAM.useWorkflow(wf).errors, 0, "valid")
+eq(ITAM.labelOf("go"), "Go ahead", "the label")
+eq(ITAM.labelOf("plain"), "plain", "without a label: the name")
+clean("Lb")
+put("Decision/Drafts/Lb", "---\ntags: dr\nstatus: a\n---\nBody\n")
+local entries = ITAM.available("Decision/Drafts/Lb")
+eq(entries[1].name, "go", "the id stays the name")
+eq(entries[1].label, "Go ahead", "the entry carries the label")
+local model = ITAM.bar.model("Decision/Drafts/Lb")
+eq(model.buttons[1].label, "Go ahead", "the bar model has the label")
+check(string.find(ITAM.bar.render("Decision/Drafts/Lb").outerHTML, ">Go ahead<", 1, true), "the button shows the label")
+local spec = ITAM.bar.confirmOptions("Sure?", "Decision/Drafts/Lb", "go", true)
+eq(spec.label, "Go ahead \"Lb\"?", "the picker title")
+eq(spec.options[2].name, "Go ahead", "the option shows the label")
+eq(spec.options[2].transition, "go", "and carries the id")
+eq(spec.options[2].prefix, "⚠ ", "destructive prefix")
+local blocked = ITAM.bar.blockedOptions({ name = "go", label = "Go ahead", reason = "no" })
+eq(blocked.label, "Go ahead is not possible yet", "the blocked title")
+-- picking the option runs the transition, by id
+local pick0 = ITAM.bar.pick
+ITAM.bar.pick = function(s) return s.options[2] end
+local ok, why = ITAM.bar.invoke("Decision/Drafts/Lb", "go")
+ITAM.bar.pick = pick0
+check(ok, "picking the labelled option runs the transition: " .. tostring(why))
+eq(fmOf("Decision/Drafts/Lb").status, "b", "the page moved")
+wipe("Decision/Drafts/Lb")
+-- the diagram
+local text = ITAM.drLifecycleText(wf)
+check(text and string.find(text, "a --> b : Go ahead", 1, true), "the diagram shows the label: " .. tostring(text))
+check(text and string.find(text, "b --> b : plain", 1, true), "and the name without one")
+-- the check
+local function errors(w) return table.concat(ITAM.checkWorkflow(w).errors, "|") end
+local st = { a = {}, b = {} }
+check(string.find(errors({ states = st, transitions = { { name = "t", label = "", from = "a", to = "b" } } }), "label", 1, true), "an empty label is refused")
+check(string.find(errors({ states = st, transitions = { { name = "t", label = 5, from = "a", to = "b" } } }), "label", 1, true), "a label that is no string is refused")
+check(string.find(errors({ states = st, transitions = { { name = "t", label = "X", from = "a", to = "b" }, { name = "u", label = "X", from = "a", to = "b" } } }), "same label", 1, true), "two names, one label: refused")
+check(string.find(errors({ states = st, transitions = { { name = "t", from = "a", to = "b" }, { name = "u", label = "t", from = "a", to = "b" } } }), "same label", 1, true), "a label that is another name: refused")
+eq(errors({ states = st, transitions = { { name = "t", label = "X", from = "a", to = "b" }, { name = "t", label = "X", from = "b", to = "a" } } }), "", "one name on two transitions may share its label")
+-- the default workflow has its labels
+ITAM.useWorkflow(ITAM.workflows.default)
+local expected = { submit = "Submit", approve = "Approve", requestChanges = "Request changes", reject = "Reject", modify = "Modify",
+	retire = "Retire", rejectedFirst = "Rejected, first version", rejected = "Rejected", toDraft = "Changes requested", accept = "Accepted" }
+for _, t in ipairs(ITAM.workflow().transitions) do eq(t.label, expected[t.name], "the label of " .. t.name) end
+'
+
+case_ "combinators: all, any, none" '
+local cond = ITAM.cond
+local ctx = { refresh = function() end }
+local yes = function() return true end
+local no1 = function() return false, "one" end
+local no2 = function() return false, "two" end
+local person = function() return false, "me", { person = true } end
+local person2 = function() return false, "you", { person = true } end
+local offering = function() return false, "see", { offer = { name = "Open X", page = "X" } } end
+local offering2 = function() return false, "see2", { offer = { name = "Open Y", page = "Y" } } end
+-- all
+local ok, reason, info = cond.all(yes, yes)(ctx)
+eq(ok, true, "all holds when every one holds")
+ok, reason, info = cond.all(yes, no1, no2)(ctx)
+check(not ok and reason == "one", "all: the first failing reason: " .. tostring(reason))
+check(not (info and info.person), "all: not hidden without person")
+ok, reason, info = cond.all(no1, person)(ctx)
+check(info and info.person, "all: hidden when any failing one says person")
+ok, reason, info = cond.all(no1, offering, offering2)(ctx)
+eq(info and info.offer and info.offer.page, "X", "all: the first offer")
+ok, reason, info = cond.all(no1, "mine", { person = true })(ctx)
+check(not ok and reason == "mine" and info and info.person, "all: given reason and info replace the defaults")
+-- any
+ok = cond.any(no1, yes)(ctx)
+eq(ok, true, "any holds when one holds")
+ok, reason, info = cond.any(no1, no2)(ctx)
+check(not ok and reason == "one Or: two", "any: reasons joined: " .. tostring(reason))
+ok, reason, info = cond.any(person, no1)(ctx)
+check(not (info and info.person), "any: not hidden when one failing is not about the person")
+ok, reason, info = cond.any(person, person2)(ctx)
+check(info and info.person, "any: hidden when every failing one says person")
+ok, reason, info = cond.any(no1, offering2, offering)(ctx)
+eq(info and info.offer and info.offer.page, "Y", "any: the first offer")
+ok, reason, info = cond.any(no1, no2, "either", { offer = { name = "O", page = "P" } })(ctx)
+check(reason == "either" and info.offer.page == "P" and not info.person, "any: given reason and info")
+-- none
+ok = cond.none(no1, no2, "x")(ctx)
+eq(ok, true, "none holds when none holds")
+ok, reason, info = cond.none(no1, yes, "A condition holds.", { person = true })(ctx)
+check(not ok and reason == "A condition holds." and info.person, "none: the given reason and info")
+local built, message = pcall(cond.none, no1)
+check(not built and string.find(tostring(message), "reason", 1, true), "none without a reason raises an error: " .. tostring(message))
+-- nesting
+ok = cond.all(cond.any(no1, yes), cond.none(no2, "n"))(ctx)
+eq(ok, true, "any inside all")
+ok, reason = cond.any(cond.none(yes, "none: x"), no2)(ctx)
+check(not ok and reason == "none: x Or: two", "none inside any: " .. tostring(reason))
+-- the order does not change hidden or blocked
+local a, _, ia = cond.all(person, no1, offering)(ctx)
+local b, _, ib = cond.all(offering, no1, person)(ctx)
+check(a == b and ia.person == ib.person, "all: order does not change hidden")
+a, _, ia = cond.any(person, person2)(ctx)
+b, _, ib = cond.any(person2, person)(ctx)
+check(a == b and ia.person == ib.person, "any: order does not change hidden")
+-- a combinator in a workflow: a refused none is a refused workflow
+local result = ITAM.useWorkflow(function() return { states = { a = {}, b = {} }, transitions = { { name = "t", from = "a", to = "b", when = { cond.none(yes) } } } } end)
+check(#result.errors == 1 and string.find(result.errors[1], "reason", 1, true), "none without a reason refuses the workflow: " .. table.concat(result.errors, "|"))
+-- in a transition: four eyes, hidden for the owner
+clean("Fe")
+put("Decision/Drafts/Fe", "---\ntags: dr\nstatus: a\nowner: \"@" .. ME .. "\"\n---\nBody\n")
+result = ITAM.useWorkflow({ states = { a = {}, b = {} }, transitions = { { name = "t", from = "a", to = "b",
+	when = { cond.none(cond.isOwner, "You own this decision: someone else has to approve it.", { person = true }) } } } })
+eq(#result.errors, 0, "four eyes is a valid workflow")
+local mine = ITAM.available("Decision/Drafts/Fe")[1]
+check(mine and not mine.ok and mine.hidden, "hidden for the owner")
+local theirs = ITAM.available("Decision/Drafts/Fe", { me = BOB })[1]
+check(theirs and theirs.ok, "possible for somebody else")
+wipe("Decision/Drafts/Fe")
+ITAM.useWorkflow(ITAM.workflows.default)
 '
 
 echo

@@ -65,8 +65,9 @@ ITAM.defaults = {
 		reviewDays = 180,   -- days after `lastReviewed` until a decision is due for review
 		-- The lifecycle that ITAM runs (workflow.lua): nil (the default) means none: no
 		-- seals, no transitions, `statuses` below as before. A table with `states` and
-		-- `transitions` (see ITAM.workflows.default), or the text "default" for that
-		-- one; its `states` replace `statuses`.
+		-- `transitions` (see ITAM.workflows.default), the text "default" for that one, or
+		-- a function that returns such a table (called once, when the library loads, so
+		-- that it can use ITAM.cond and ITAM.actions); its `states` replace `statuses`.
 		workflow = nil,
 		-- The page that holds the seals, the acknowledgements and the journal
 		seals = "Library/Finestream/ITAM Seals",
@@ -161,7 +162,8 @@ function ITAM.config()
 	for key, value in pairs(set.dr or {}) do cfg.dr[key] = value end
 	cfg.dr.areas = listOf(cfg.dr.areas)
 	if cfg.dr.workflow == "default" and ITAM.workflows then cfg.dr.workflow = ITAM.workflows.default end
-	if type(cfg.dr.workflow) ~= "table" then cfg.dr.workflow = nil end
+	-- a function is kept as it is: workflow.lua calls it once, when the library loads
+	if type(cfg.dr.workflow) ~= "table" and type(cfg.dr.workflow) ~= "function" then cfg.dr.workflow = nil end
 	cfg.dr.statuses = listOf(cfg.dr.statuses)
 	return cfg
 end

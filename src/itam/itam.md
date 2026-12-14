@@ -275,14 +275,14 @@ a decision in `Decision/Drafts/`, `Decision/Approved/` and `Decision/Archive/`.
   transition) and writes nothing; if several
   blocked transitions offer the same page only the first is that button. Any
   other blocked one is muted (reason as tooltip), and a click opens a picker
-  titled `<transition> is not possible yet` with the reason as help text and the
+  titled `<label> is not possible yet` with the reason as help text and the
   offer (highlighted) and **Cancel** as options. On a decision in force with an
   open draft v2 the bar shows **Continue working on version 2** and a muted
   **retire**. A blocked transition always asks with that picker, whoever starts
   it: typing, the command or a muted button. The command `ITAM: <transition>`
   does what the transition does (on blocked modify it shows the picker; the offer
   button is the offer); one hidden for the person refuses with its reason in a notification.
-  `ITAM.available(page)` returns `name`, `to`, `ok`, `reason`, `hidden`,
+  `ITAM.available(page)` returns `name`, `label`, `to`, `ok`, `reason`, `hidden`,
   `offer`, `asOffer`, `destructive` and, for an `ok` transition, `question` (what
   is asked before it runs, or nil), so the conditions are evaluated once per
   click.
@@ -293,6 +293,108 @@ a decision in `Decision/Drafts/`, `Decision/Approved/` and `Decision/Archive/`.
 - A workflow with an unknown state, a non-function action or condition, or an
   automatic transition without `when` or with `to = from` is refused: none is
   in use. `ITAM.checkWorkflow(workflow)` lists errors and information.
+- `when` is a list and means **AND**: every condition must hold.
+
+#### label: the text people see
+
+`name` is the id of a transition (`ITAM.run(page, "modify")`, `ITAM.available`).
+A transition may also have a `label`, a non-empty string that defaults to `name`.
+The label is what people see: the bar button, the command `ITAM: <label>`, the
+title `<label> "<page>"?` of the confirmation and its option (with `⚠ ` when
+destructive), the title `<label> is not possible yet`, the notifications and the
+arrows of `drLifecycle`. An empty or non-string label, or two names with the same
+label, refuses the workflow. The default workflow's labels: submit *Submit*,
+approve *Approve*, requestChanges *Request changes*, reject *Reject*, modify
+*Modify*, retire *Retire*, rejectedFirst *Rejected, first version*, rejected
+*Rejected*, toDraft *Changes requested*, accept *Accepted*. Texts written in the
+code (**Cancel**, `Run <transition>`, `✓ sealed`, the reasons of the built-in
+conditions) are not configurable.
+
+#### combining conditions: cond.all, cond.any, cond.none
+
+Each returns a condition, so they nest:
+`when = { cond.any(cond.isOwner, cond.isIn("security")), cond.notYetVoted }`.
+All their conditions are evaluated (no short-circuit), so the order never matters.
+After the conditions they take an optional `reason` (string) and `info` (table),
+which replace the defaults below. (`none`, because `not` is a Lua keyword.)
+
+| | holds when | reason when it fails | hidden for the person when | offer |
+|---|---|---|---|---|
+| `cond.all(...)` | every condition holds | the first failing reason | any failing condition says `person` | the first failing one that has one |
+| `cond.any(...)` | at least one holds | the failing reasons joined with ` Or: ` | every failing condition says `person` | the first failing one that has one |
+| `cond.none(...)` | none holds | the given reason (**required**: building it without one raises an error and refuses the workflow) | the given `info` says `person` | the given `info`'s offer |
+
+Four eyes:
+`cond.none(cond.isOwner, "You own this decision: someone else has to approve it.", { person = true })`.
+`cond.isOwnerOr(role)` stays: a shortcut for `cond.any(cond.isOwner, cond.isIn(role))`
+with its own reason.
+
+#### your own workflow: a function
+
+`Library/Config` runs before the library, so `ITAM.cond` and `ITAM.actions` do not
+exist there. Set `dr.workflow` to a **function** that returns the table: ITAM
+calls it once, while it loads, after the building blocks exist and before
+anything is built from the workflow. The result is checked like a table. A
+function that raises an error or returns no table refuses the workflow; the
+message is printed and shown on the detection page. `"default"` and a plain table
+keep working. This is the default workflow, to copy and change:
+
+```lua
+config.set {
+  itam = {
+    dr = {
+      workflow = function()
+        local cond, act = ITAM.cond, ITAM.actions
+        return {
+          states = {
+            draft      = { dot = "🟤" },
+            proposed   = { dot = "🟡", active = true, sealed = true },
+            accepted   = { dot = "🟢", active = true, sealed = true, inForce = true },
+            superseded = { dot = "⚪", sealed = true },
+            rejected   = { dot = "🔴", sealed = true },
+            deprecated = { dot = "🟠", sealed = true },
+          },
+          transitions = {
+            { name = "submit", label = "Submit", from = "draft", to = "proposed",
+              when = { cond.isOwnerOr("deciders"), cond.hasRole("deciders") },
+              actions = { act.assignId, act.resolve("deciders"), act.requestVotes("deciders") } },
+            { name = "approve", label = "Approve", from = "proposed", to = "proposed",
+              when = { cond.isIn("deciders"), cond.notYetVoted }, actions = { act.vote("approve") } },
+            { name = "requestChanges", label = "Request changes", from = "proposed", to = "proposed",
+              when = { cond.isIn("deciders"), cond.notYetVoted }, actions = { act.vote("changes") } },
+            { name = "reject", label = "Reject", from = "proposed", to = "proposed",
+              when = { cond.isIn("deciders"), cond.notYetVoted }, actions = { act.vote("reject") } },
+            { name = "rejectedFirst", label = "Rejected, first version", from = "proposed", to = nil, auto = true,
+              when = { cond.anyVote("reject"), cond.noPageInForce },
+              actions = { act.deleteDraft { rounds = false } } },
+            { name = "rejected", label = "Rejected", from = "proposed", to = "rejected", auto = true,
+              when = { cond.anyVote("reject") }, actions = { act.archiveSelf("Decision/Archive/") } },
+            { name = "toDraft", label = "Changes requested", from = "proposed", to = "draft", auto = true,
+              when = { cond.anyVote("changes") },
+              actions = { act.archiveSelf("Decision/Archive/", "rejected"), act.newVersion } },
+            { name = "accept", label = "Accepted", from = "proposed", to = "accepted", auto = true,
+              when = { cond.quorum("approve") },
+              actions = { act.archiveCurrent("Decision/Archive/", "superseded"), act.moveTo("Decision/Approved/"),
+                act.resolve("informed"), act.inform("informed") } },
+            { name = "modify", label = "Modify", from = "accepted", to = "draft",
+              when = { cond.isOwnerOr("deciders"), cond.noOpenDraft },
+              confirm = function(ctx)
+                local version = tonumber(ctx.fm.version) or 1
+                return "Start version " .. tostring(version + 1) .. " as a draft? This version stays in force."
+              end,
+              actions = { act.copyToDraft("Decision/Drafts/"), act.newVersion } },
+            { name = "retire", label = "Retire", from = "accepted", to = "deprecated",
+              when = { cond.isOwnerOr("deciders"), cond.noOpenDraft },
+              destructive = true,
+              confirm = "Retire this decision? It leaves force and moves to the archive.",
+              actions = { act.moveTo("Decision/Archive/", true), act.relink } },
+          },
+        }
+      end,
+    },
+  },
+}
+```
 
 #### roles and area defaults
 
