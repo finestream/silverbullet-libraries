@@ -466,11 +466,14 @@ function ITAM.bar.modified()
 	end
 	-- a change made while the question was open is not kept: a page that is still sealed, with the
 	-- seal it had, gets its sealed text back (also when the editor has gone on to the draft)
-	local after = ITAM.sealOf(name)
-	if sealBefore and after and after.sha256 == sealBefore then
-		local now = ITAM.io.read(name)
-		if now and now ~= base then pcall(ITAM.io.write, name, base) end
-	end
+	-- (a refused run puts `changed` back on purpose: that text stays)
+	pcall(function()
+		local after = ITAM.sealOf(name)
+		if sealBefore and after and after.sha256 == sealBefore then
+			local now = ITAM.io.read(name)
+			if now and now ~= base and now ~= changed then ITAM.io.write(name, base) end
+		end
+	end)
 	busy = false
 	ITAM.bar.load(ITAM.io.open())
 end
