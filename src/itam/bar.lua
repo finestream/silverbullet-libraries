@@ -246,10 +246,10 @@ end
 -- Runs a manual transition on a page and tells the person what
 -- happened; the button, the command and the first change to a sealed
 -- page (typing) all call it. A transition hidden for the person is
--- refused with its reason (a notification); a blocked one with an offer
--- that is the button of its offer (`asOffer`) opens the offer's page
--- (ITAM.bar.go) and writes nothing, any other blocked one opens the
--- picker of ITAM.bar.blocked; an allowed one with a question asks first
+-- refused with its reason (a notification); a blocked one always opens
+-- the picker of ITAM.bar.blocked, whoever starts it (the offer button
+-- does not call invoke: it opens the offer's page itself); an allowed
+-- one with a question asks first
 -- (ITAM.bar.confirm): Cancel means nothing runs and nothing is written.
 -- When the run ends on another page (a new draft, a page moved to
 -- another folder) and `name` is the open page, the editor goes there.
@@ -257,8 +257,8 @@ end
 -- opts.change and opts.base (typing): the text the person made and the
 -- sealed text the page has again. The change goes into the page the run
 -- ends on (carryOver) and the editor opens it; when nothing runs the
--- change is not kept (a notification when an offer's page is opened);
--- when the run is refused the change is put back.
+-- change is not kept (the page is back to its sealed text before any
+-- picker is shown); when the run is refused the change is put back.
 --
 -- Returns: true, or false and the reason
 -----------------------------------------------------------------------
@@ -282,14 +282,7 @@ function ITAM.bar.invoke(name, transitionName, opts)
 		return false, entry.reason
 	end
 	if not entry.ok then
-		if entry.asOffer then
-			if opts.change then
-				notify("ITAM: the change is not kept: " .. tostring(entry.reason), "info")
-			end
-			ITAM.bar.go(entry.offer.page)
-		else
-			ITAM.bar.blocked(entry)
-		end
+		ITAM.bar.blocked(entry)
 		return false, entry.reason
 	end
 	if entry.question then
@@ -352,7 +345,9 @@ function ITAM.bar.render(name)
 		}
 		local label = button.name
 		if button.asOffer then
+			-- the offer itself, not the transition: straight to the page, nothing written
 			label = button.offer.name
+			attributes.onclick = function() ITAM.bar.go(button.offer.page) end
 		elseif not button.ok then
 			attributes.style = "opacity:0.5;"
 		end
