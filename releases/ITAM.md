@@ -710,9 +710,56 @@ Each page template adds one command that creates a page of its kind:
 ### new versions of a decision
 
 `ITAM.newVersion(page, options)` makes a new version of a decision (a page tagged
-`dr`) without a workflow; the Proposals library calls it when a person applies a
-proposal that raises `version`. The page name never changes and the page always
-holds the version in force.
+`dr`); the Proposals library calls it when a person applies a proposal, and holds
+no decision rule of its own. There are two paths, by whether a workflow is in
+use.
+
+#### with a workflow
+
+With `dr.workflow` set and in use, applying a text to a decision does what typing
+on the sealed page does: it runs the page's draft-making transition (the first
+manual transition from its state whose target state is not sealed; *Modify* in
+the default workflow) and carries the change into the new draft. Nothing here
+names a state, a transition, a folder or a role: all of it comes from the
+workflow and the configuration.
+
+`ITAM.versionPlan(page, oldText, newText, opts)` answers (`opts.me` overrides
+`identity.own()`; nothing is written):
+
+* `nil` for a page that is not a decision, or for a decision in a state that is
+  not sealed (a draft): the text is written in place. A text that changes
+  `status`, `version` or `approvals` of a draft is refused (the workflow sets
+  them).
+* `{ refuse = reason }` when the workflow is set but refused (see the detection
+  page); when the status is not a state of the workflow; when the state is
+  sealed and the seal does not hold (changed since sealed, or not sealed: there is
+  no verified text to start a draft from); when the state has no draft-making
+  transition (a decision under review or archived is refused, not edited); when a
+  condition of the transition fails for the person (its reason, for instance the
+  open draft); when `newText` changes `status` or `approvals`, or sets `version`
+  to anything but the current n or n+1.
+* otherwise `{ transition, label, from, to, draft, question, text }`: the
+  transition, the versions n and n+1, the name of the draft (`nil` when an action
+  of the space's own makes it; `copyToDraft(folder)` gives
+  `<folder><last part of the name>`), the question of the transition (its
+  `confirm`) and the text the draft gets: the body of `newText` and every
+  frontmatter key that differs, except `status`, `version` and `approvals`, on top
+  of what the run sets.
+
+`ITAM.newVersion(page, { text, me })` decides again on the page as it is. A draft
+gives `nil, "no new version: write the page"` (the caller writes), a refusal gives
+`nil, reason`, and a plan runs the transition through `ITAM.run`, with the change
+carried into the draft inside the same run: a failure at any point rewinds
+everything (no draft, the page in force byte-identical and sealed, no journal).
+The `confirm` of the transition is not asked: the caller's review is the
+confirmation. It returns the name of the draft page. Submit, the votes and the
+acceptance are the workflow's own; acceptance archives the old version.
+
+#### without a workflow
+
+This is a step that makes the versions itself; it is used when a proposal raises
+`version`. The page name never changes and the page always holds the version in
+force.
 
 * The archive folder is `dr.archive` (with or without a trailing `/`): every
   version of every decision goes there. Without it, it is the subfolder
@@ -731,9 +778,9 @@ holds the version in force.
   n+1), in one write.
 * If the update of the page fails after the copy was written, nothing is undone;
   a rerun reuses the copy and finishes.
-* The step refuses a page that is not a decision, a page that counts as
-  archived and a space with `dr.workflow` set (the workflow makes the
-  versions). A page counts as archived with `status: superseded`, or when it
+* The step refuses a page that is not a decision and a page that counts as
+  archived. (`ITAM: New Version` also refuses with `dr.workflow` set: the
+  bar and the transitions make the versions there.) A page counts as archived with `status: superseded`, or when it
   lies in its archive folder (`dr.archive`, or an `Archive` subfolder).
 * `ITAM.versionPlan(page, oldText, newText)` answers, for the Proposals library,
   `nil` (no step), `{ from, to, archive }` or `{ refuse = reason }`.
@@ -2086,6 +2133,53 @@ function ITAM.setFrontmatter(text, changes, removed)
 	local out = joinLines(lines)
 	if crlf then out = string.gsub(out, "\n", "\r\n") end
 	return out
+end
+
+-----------------------------------------------------------------------
+-- splitText(text)
+--
+-- A text (line endings normalised) as its frontmatter, with both fences
+-- and the line break after the closing one, and the body
+-----------------------------------------------------------------------
+local function splitText(text)
+	local lf = normalise(text)
+	if string.sub(lf, 1, 4) ~= "---\n" then return "", lf end
+	local _, close = string.find(lf, "\n%-%-%-\n", 3)
+	if close then return string.sub(lf, 1, close), string.sub(lf, close + 1) end
+	return lf, ""
+end
+
+-----------------------------------------------------------------------
+-- ITAM.carryText(draft, base, changed)
+--
+-- Applies the change from `base` to `changed` to the text of a new
+-- draft: the body of the draft becomes the changed body (the actions
+-- only touch the frontmatter), and every frontmatter key that differs is
+-- set or removed, except status, version and approvals, which the
+-- lifecycle owns. Comments inside a changed frontmatter do not carry
+-- over. Shared by the bar (typing on a sealed page) and ITAM.newVersion.
+--
+-- Returns: the text of the draft with the change
+-----------------------------------------------------------------------
+function ITAM.carryText(draft, base, changed)
+	local draftFm = splitText(draft)
+	local _, changedBody = splitText(changed)
+	local text = draftFm .. changedBody
+	local baseFm, changedFm = parseFrontmatter(base), parseFrontmatter(changed)
+	local set, removed = {}, {}
+	local function same(a, b) return yaml.stringify({ v = a }) == yaml.stringify({ v = b }) end
+	for key, value in pairs(changedFm) do
+		if key ~= "status" and key ~= "version" and key ~= "approvals" and not same(value, baseFm[key]) then
+			set[key] = value
+		end
+	end
+	for key, _ in pairs(baseFm) do
+		if key ~= "status" and key ~= "version" and key ~= "approvals" and changedFm[key] == nil then
+			table.insert(removed, key)
+		end
+	end
+	if next(set) ~= nil or #removed > 0 then text = ITAM.setFrontmatter(text, set, removed) end
+	return text
 end
 
 -----------------------------------------------------------------------
@@ -3532,6 +3626,15 @@ local function attempt(run, transition)
 			if fired.to ~= nil then run.entered[fired.to] = true end
 			perform(run, fired)
 		end
+		-- opts.carry: the change goes into the page the run ends on, inside the run, so that a
+		-- failure here rewinds everything
+		if run.opts.carry and run.page ~= nil then
+			local carryCtx = makeCtx(run, transition)
+			local draft = readText(run.page)
+			if draft == nil then error("cannot carry the change over: " .. run.page .. " does not exist") end
+			carryCtx.write(run.page, ITAM.carryText(draft, run.opts.carry.base, run.opts.carry.changed))
+			if stateOf(run.state).sealed then carryCtx.seal(run.page) end
+		end
 	end)
 	if ran then
 		if run.wrote then
@@ -3661,7 +3764,9 @@ end
 -- Runs a manual transition of the workflow on a page and the automatic
 -- ones that follow. opts.me overrides identity.own() and
 -- opts.beforeFirstWrite is called once before the first write (both for
--- the tests).
+-- the tests). opts.carry = { base, changed } carries a change into the
+-- page the run ends on (ITAM.carryText), inside the run, so that a
+-- failure rewinds it with everything else (ITAM.newVersion).
 --
 -- A condition that does not hold refuses the run before anything is
 -- written; a failing action rewinds everything the run wrote; a page
@@ -4026,16 +4131,108 @@ local function takenBy(name, copy)
 end
 
 -----------------------------------------------------------------------
--- ITAM.versionPlan(page, oldText, newText)
+-- sameValue(a, b)
+--
+-- Whether two frontmatter values are the same
+-----------------------------------------------------------------------
+local function sameValue(a, b)
+	return yaml.stringify({ v = a }) == yaml.stringify({ v = b })
+end
+
+local LIFECYCLE_OWNS = "the workflow sets status, version and approvals"
+
+-----------------------------------------------------------------------
+-- workflowPlan(page, oldText, newText, opts)
+--
+-- ITAM.versionPlan with a workflow in use: see there.
+-----------------------------------------------------------------------
+local function workflowPlan(page, oldText, newText, opts)
+	local oldFm, newFm = parseFrontmatter(oldText), parseFrontmatter(newText)
+	local state = oldFm.status
+	if state == nil or active.states[state] == nil then
+		return { refuse = page .. " has status " .. tostring(state) .. ", which is not a state of the workflow" }
+	end
+	local from = versionOf(oldFm)
+	if not stateOf(state).sealed then
+		-- a draft is edited in place: the lifecycle fields are the workflow's
+		if not sameValue(oldFm.status, newFm.status) or not sameValue(oldFm.version, newFm.version)
+			or not sameValue(oldFm.approvals, newFm.approvals) then
+			return { refuse = LIFECYCLE_OWNS }
+		end
+		return nil
+	end
+	if ITAM.sealState(page) ~= "sealed" then
+		return { refuse = page .. " is " .. state .. " but its seal does not match its text: there is no verified text to start a draft from (see the detection page)" }
+	end
+	local transition = ITAM.bar.draftMaking(oldText)
+	if not transition then
+		return { refuse = page .. " is " .. state .. ": the workflow makes no draft from it" }
+	end
+	local entry = nil
+	for _, candidate in ipairs(ITAM.available(page, { me = opts.me })) do
+		if candidate.name == transition.name then entry = candidate end
+	end
+	if not entry then return { refuse = transition.name .. " is not available in state " .. state } end
+	if not entry.ok then return { refuse = entry.reason } end
+	-- what the text may change: not the state, not the approvals, a version that is n or n+1
+	local to = newFm.version
+	local versionOk = to == nil and from == 1 and oldFm.version == nil
+	if to ~= nil then
+		to = tonumber(to)
+		versionOk = to == from or to == from + 1
+	end
+	if not versionOk or not sameValue(oldFm.status, newFm.status) or not sameValue(oldFm.approvals, newFm.approvals) then
+		return { refuse = LIFECYCLE_OWNS }
+	end
+	local draft = nil
+	for _, action in ipairs(transition.actions or {}) do
+		local info = ITAM.infoOfAction(action)
+		if info and info.kind == "copyToDraft" and draft == nil then draft = info.folder .. shortOf(page) end
+	end
+	local base = ITAM.setFrontmatter(oldText, { status = transition.to }, { "approvals" })
+	base = ITAM.setFrontmatter(base, { version = from + 1 })
+	return {
+		transition = transition.name, label = transition.label or transition.name, from = from, to = from + 1,
+		draft = draft, question = entry.question, text = ITAM.carryText(base, oldText, newText),
+	}
+end
+
+-----------------------------------------------------------------------
+-- ITAM.versionPlan(page, oldText, newText, opts)
 --
 -- What a new version would do, decided on the page as it is (`oldText`)
--- and the text that would be written (`newText`).
+-- and the text that would be written (`newText`). opts.me overrides
+-- identity.own() (for the conditions of the workflow).
 --
--- Returns: nil (no step), { from, to, archive } or { refuse = reason }
+-- Without a workflow: nil (no step), { from, to, archive } or
+-- { refuse = reason }.
+--
+-- With a workflow in use (nothing is written):
+--   * not a decision (tag dr): nil
+--   * dr.workflow set but refused: { refuse }
+--   * a state that is not sealed (a draft): nil (written in place), or
+--     { refuse } when the texts differ in status, version or approvals
+--   * a sealed state whose seal does not hold, with no draft-making
+--     transition (ITAM.bar.draftMaking), or whose transition has a
+--     failing condition: { refuse = reason }
+--   * otherwise { transition, label, from, to, draft, question, text }:
+--     the draft-making transition, the versions, the name of the draft
+--     (nil when an action of the space's own makes it), the question of
+--     the transition and the text the draft gets (the change carried
+--     over by ITAM.carryText on top of what the run sets); a `newText`
+--     that changes status or approvals, or a version other than n or
+--     n+1, is refused
 -----------------------------------------------------------------------
-function ITAM.versionPlan(page, oldText, newText)
+function ITAM.versionPlan(page, oldText, newText, opts)
+	opts = opts or {}
 	local oldFm, newFm = parseFrontmatter(oldText), parseFrontmatter(newText)
 	if not ITAM.hasTag(oldFm, "dr") then return nil end
+	if ITAM.config().dr.workflow ~= nil then
+		if not active then
+			return { refuse = "the decision workflow is refused: see the detection page" }
+		end
+		return workflowPlan(page, oldText, newText, opts)
+	end
 	if ITAM.isArchived(page, oldFm) then
 		return { refuse = page .. " is an archived version: archived versions are not edited" }
 	end
@@ -4049,9 +4246,6 @@ function ITAM.versionPlan(page, oldText, newText)
 	if to == nil then return { refuse = "version of " .. page .. " is not a number" } end
 	if to == from then return nil end
 	if to < from then return { refuse = "version of " .. page .. " is lowered from " .. from .. " to " .. to } end
-	if ITAM.config().dr.workflow ~= nil then
-		return { refuse = "versions are made by the workflow (dr.workflow is set)" }
-	end
 	if to > from + 1 then return { refuse = "version of " .. page .. " is raised by more than one: raise it by one" } end
 	local archive = archiveName(page, from)
 	local taken = takenBy(archive, copyOf(oldText))
@@ -4071,13 +4265,33 @@ end
 -- the same text is reused; with another text the step refuses. When the
 -- update of the page fails, the copy stays and a rerun finishes.
 --
--- Returns: the name of the archive page, or nil and the reason
+-- With a workflow in use (dr.workflow set) it decides again with
+-- ITAM.versionPlan on the page as it is: no plan (a draft) is
+-- `nil, "no new version: write the page"`, a refusal is `nil, reason`,
+-- and a plan runs its transition through ITAM.run (opts.me is
+-- options.me; its `confirm` is not asked), the change going into the
+-- draft inside the same run. Nothing is written when anything fails.
+--
+-- Returns: the name of the archive page (the page the run ends on with
+-- a workflow), or nil and the reason
 -----------------------------------------------------------------------
 function ITAM.newVersion(page, options)
 	options = options or {}
 	local text = ITAM.io.read(page)
 	if text == nil then return nil, page .. " does not exist" end
 	local fm = parseFrontmatter(text)
+	if ITAM.config().dr.workflow ~= nil and ITAM.hasTag(fm, "dr") then
+		-- with a workflow: the draft-making transition runs, the change goes into the draft in the same run
+		local changed = options.text or text
+		local plan = ITAM.versionPlan(page, text, changed, options)
+		if plan == nil then return nil, "no new version: write the page" end
+		if plan.refuse then return nil, plan.refuse end
+		local ok, detail, final = ITAM.run(page, plan.transition, {
+			me = options.me, carry = { base = text, changed = changed },
+		})
+		if not ok then return nil, detail end
+		return final or page
+	end
 	local refusal = versionRefusal(page, fm)
 	if refusal then return nil, refusal end
 	local n = versionOf(fm)
@@ -5277,20 +5491,6 @@ local function isDecision(fm)
 end
 
 -----------------------------------------------------------------------
--- splitText(text)
---
--- A text (line endings normalised) as its frontmatter, with both fences
--- and the line break after the closing one, and the body
------------------------------------------------------------------------
-local function splitText(text)
-	local lf = ITAM.io.normalise(text)
-	if string.sub(lf, 1, 4) ~= "---\n" then return "", lf end
-	local _, close = string.find(lf, "\n%-%-%-\n", 3)
-	if close then return string.sub(lf, 1, close), string.sub(lf, close + 1) end
-	return lf, ""
-end
-
------------------------------------------------------------------------
 -- ITAM.bar.model(name)
 --
 -- What the bar shows for a page
@@ -5441,33 +5641,13 @@ end
 -----------------------------------------------------------------------
 -- carryOver(page, base, changed)
 --
--- Applies the change from `base` to `changed` to a new draft: the body
--- of the draft becomes the changed body (the actions only touch the
--- frontmatter), and every frontmatter key that differs is set or
--- removed, except status, version and approvals, which the lifecycle
--- owns. Comments inside a changed frontmatter do not carry over.
+-- Applies the change from `base` to `changed` to a new draft, with
+-- ITAM.carryText (the rule shared with ITAM.newVersion)
 -----------------------------------------------------------------------
 local function carryOver(page, base, changed)
 	local draft = ITAM.io.read(page)
 	if not draft then return end
-	local draftFm = splitText(draft)
-	local _, changedBody = splitText(changed)
-	local text = draftFm .. changedBody
-	local baseFm, changedFm = ITAM.io.frontmatter(base), ITAM.io.frontmatter(changed)
-	local set, removed = {}, {}
-	local function same(a, b) return yaml.stringify({ v = a }) == yaml.stringify({ v = b }) end
-	for key, value in pairs(changedFm) do
-		if key ~= "status" and key ~= "version" and key ~= "approvals" and not same(value, baseFm[key]) then
-			set[key] = value
-		end
-	end
-	for key, _ in pairs(baseFm) do
-		if key ~= "status" and key ~= "version" and key ~= "approvals" and changedFm[key] == nil then
-			table.insert(removed, key)
-		end
-	end
-	if next(set) ~= nil or #removed > 0 then text = ITAM.setFrontmatter(text, set, removed) end
-	ITAM.io.write(page, text)
+	ITAM.io.write(page, ITAM.carryText(draft, base, changed))
 end
 
 -----------------------------------------------------------------------
