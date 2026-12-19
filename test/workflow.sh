@@ -1882,15 +1882,18 @@ check(p ~= nil and p.refuse ~= nil, "a changed page is refused")
 name, err = ITAM.newVersion(A, { text = changed(text) })
 eq(name, nil, "newVersion refuses a changed page")
 eq(snap(A), before, "nothing written (changed)")
-sealedDoc(A, 2, "accepted", false)
-eq(ITAM.sealState(A), "unsealed", "no seal")
-text = get(A)
-before = snap(A)
-p = ITAM.versionPlan(A, text, changed(text))
+-- a page of another name, which never had a seal
+local U = "Decision/Approved/VerT8"
+sealedDoc(U, 2, "accepted", false)
+eq(ITAM.sealState(U), "unsealed", "no seal")
+text = get(U)
+before = snap(U)
+p = ITAM.versionPlan(U, text, changed(text))
 check(p ~= nil and p.refuse ~= nil, "a page without a seal is refused")
-name, err = ITAM.newVersion(A, { text = changed(text) })
+name, err = ITAM.newVersion(U, { text = changed(text) })
 eq(name, nil, "newVersion refuses a page without a seal")
-eq(snap(A), before, "nothing written (unsealed)")
+eq(snap(U), before, "nothing written (unsealed)")
+wipe(U)
 cleanAll()
 '
 
@@ -1932,9 +1935,16 @@ local old = get(A)
 local new = changed(old)
 local before = snap(A, DRAFT)
 local carry0 = ITAM.carryText
-ITAM.carryText = function() error("boom in the carry-over") end
-local name, err = ITAM.newVersion(A, { text = new })
+local calls = 0
+-- the first call is the plan (outside the run), the second the carry-over inside it
+ITAM.carryText = function(...)
+	calls = calls + 1
+	if calls == 1 then return carry0(...) end
+	error("boom in the carry-over")
+end
+local ok, name, err = pcall(ITAM.newVersion, A, { text = new })
 ITAM.carryText = carry0
+check(ok, "no error escapes: " .. tostring(name))
 eq(name, nil, "newVersion returns nil")
 check(has(err, "boom"), "and the reason: " .. tostring(err))
 eq(snap(A, DRAFT), before, "nothing written: no draft, the page in force byte-identical")
