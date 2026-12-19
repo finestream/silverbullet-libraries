@@ -692,9 +692,56 @@ Each page template adds one command that creates a page of its kind:
 ### new versions of a decision
 
 `ITAM.newVersion(page, options)` makes a new version of a decision (a page tagged
-`dr`) without a workflow; the Proposals library calls it when a person applies a
-proposal that raises `version`. The page name never changes and the page always
-holds the version in force.
+`dr`); the Proposals library calls it when a person applies a proposal, and holds
+no decision rule of its own. There are two paths, by whether a workflow is in
+use.
+
+#### with a workflow
+
+With `dr.workflow` set and in use, applying a text to a decision does what typing
+on the sealed page does: it runs the page's draft-making transition (the first
+manual transition from its state whose target state is not sealed; *Modify* in
+the default workflow) and carries the change into the new draft. Nothing here
+names a state, a transition, a folder or a role: all of it comes from the
+workflow and the configuration.
+
+`ITAM.versionPlan(page, oldText, newText, opts)` answers (`opts.me` overrides
+`identity.own()`; nothing is written):
+
+* `nil` for a page that is not a decision, or for a decision in a state that is
+  not sealed (a draft): the text is written in place. A text that changes
+  `status`, `version` or `approvals` of a draft is refused (the workflow sets
+  them).
+* `{ refuse = reason }` when the workflow is set but refused (see the detection
+  page); when the status is not a state of the workflow; when the state is
+  sealed and the seal does not hold (changed since sealed, or not sealed: there is
+  no verified text to start a draft from); when the state has no draft-making
+  transition (a decision under review or archived is refused, not edited); when a
+  condition of the transition fails for the person (its reason, for instance the
+  open draft); when `newText` changes `status` or `approvals`, or sets `version`
+  to anything but the current n or n+1.
+* otherwise `{ transition, label, from, to, draft, question, text }`: the
+  transition, the versions n and n+1, the name of the draft (`nil` when an action
+  of the space's own makes it; `copyToDraft(folder)` gives
+  `<folder><last part of the name>`), the question of the transition (its
+  `confirm`) and the text the draft gets: the body of `newText` and every
+  frontmatter key that differs, except `status`, `version` and `approvals`, on top
+  of what the run sets.
+
+`ITAM.newVersion(page, { text, me })` decides again on the page as it is. A draft
+gives `nil, "no new version: write the page"` (the caller writes), a refusal gives
+`nil, reason`, and a plan runs the transition through `ITAM.run`, with the change
+carried into the draft inside the same run: a failure at any point rewinds
+everything (no draft, the page in force byte-identical and sealed, no journal).
+The `confirm` of the transition is not asked: the caller's review is the
+confirmation. It returns the name of the draft page. Submit, the votes and the
+acceptance are the workflow's own; acceptance archives the old version.
+
+#### without a workflow
+
+This is a step that makes the versions itself; it is used when a proposal raises
+`version`. The page name never changes and the page always holds the version in
+force.
 
 * The archive folder is `dr.archive` (with or without a trailing `/`): every
   version of every decision goes there. Without it, it is the subfolder
@@ -713,9 +760,9 @@ holds the version in force.
   n+1), in one write.
 * If the update of the page fails after the copy was written, nothing is undone;
   a rerun reuses the copy and finishes.
-* The step refuses a page that is not a decision, a page that counts as
-  archived and a space with `dr.workflow` set (the workflow makes the
-  versions). A page counts as archived with `status: superseded`, or when it
+* The step refuses a page that is not a decision and a page that counts as
+  archived. (`ITAM: New Version` also refuses with `dr.workflow` set: the
+  bar and the transitions make the versions there.) A page counts as archived with `status: superseded`, or when it
   lies in its archive folder (`dr.archive`, or an `Archive` subfolder).
 * `ITAM.versionPlan(page, oldText, newText)` answers, for the Proposals library,
   `nil` (no step), `{ from, to, archive }` or `{ refuse = reason }`.
