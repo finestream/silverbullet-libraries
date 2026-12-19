@@ -563,6 +563,7 @@ local function setDr(key, value)
 	for k, v in pairs(original) do cfg[k] = v end
 	local dr = {}
 	for k, v in pairs(original.dr or {}) do dr[k] = v end
+	dr.workflow = nil -- the test space sets a workflow; these cases are about the step without one
 	dr[key] = value
 	cfg.dr = dr
 	config.set("itam", cfg)
@@ -580,6 +581,7 @@ end
 local function guarded(fn)
 	local write0, pick0 = ITAM.io.write, ITAM.bar.pick
 	clean()
+	setDr("workflow", nil)
 	local ok, err = pcall(fn)
 	ITAM.io.write, ITAM.bar.pick = write0, pick0
 	restore()
