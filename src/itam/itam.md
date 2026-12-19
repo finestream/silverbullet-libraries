@@ -108,6 +108,7 @@ config.set {
       owner = "@me",                   -- `owner` of a new decision
       nextId = 1,                      -- a new decision gets the highest `id` plus one, but at least this; raise it so that a deleted number is not reused
       reviewDays = 180,                -- a decision is due for review this many days after lastReviewed
+      archive = "Decision/Archive",    -- where versions of decisions are archived; default: Archive next to the decision
       statuses = {                     -- the lifecycle, in order; an entry is a name, or a table with a name and properties
         { name = "draft", dot = "⚫", active = true },
         "proposed", "provisional", "accepted", "superseded", "deprecated", "rejected",
@@ -684,6 +685,45 @@ Each page template adds one command that creates a page of its kind:
 * `ITAM: New Policy`
 * `ITAM: New Job`
 * `ITAM: New Decision`
+* `ITAM: New Version`: on the current decision, saves the editor, asks
+  "Archive version n as A and start version n+1?" and runs the step below.
+  Run it before editing the decision.
+
+### new versions of a decision
+
+`ITAM.newVersion(page, options)` makes a new version of a decision (a page tagged
+`dr`) without a workflow; the Proposals library calls it when a person applies a
+proposal that raises `version`. The page name never changes and the page always
+holds the version in force.
+
+* The archive folder is `dr.archive` (with or without a trailing `/`): every
+  version of every decision goes there. Without it, it is the subfolder
+  `Archive` of the decision's own folder: version 2 of `Decisions/Area/Foo` goes
+  to `Decisions/Area/Archive/Foo v2`, a decision at the top level to
+  `Archive/Foo v2`.
+* The step writes the copy first: the page text unchanged except
+  `status: superseded` (a single-line edit, so comments and every other line
+  stay), under `<archive folder>/<last part of the name> v<n>`, where n is the
+  `version` of the page (1 when missing). A copy that exists with the same text
+  is reused; with another text the step refuses and writes nothing. Then the
+  page gets `version: n+1`, `date` today and `supersedes` without the links to
+  earlier versions of this decision (other links stay) plus a link to the copy,
+  so the copies form a chain. An open page is changed through the editor.
+  With `options.text` the page gets that text instead (its `version` must be
+  n+1), in one write.
+* If the update of the page fails after the copy was written, nothing is undone;
+  a rerun reuses the copy and finishes.
+* The step refuses a page that is not a decision, a page that counts as
+  archived and a space with `dr.workflow` set (the workflow makes the
+  versions). A page counts as archived with `status: superseded`, or when it
+  lies in its archive folder (`dr.archive`, or an `Archive` subfolder).
+* `ITAM.versionPlan(page, oldText, newText)` answers, for the Proposals library,
+  `nil` (no step), `{ from, to, archive }` or `{ refuse = reason }`.
+
+Only a change of substance raises `version`; wording edits do not, also on
+`provisional` decisions. Archived versions are not edited: the step and the
+Proposals library refuse, but a person's own edit is not blocked outside the
+seals of the workflow.
 
 ### page templates
 

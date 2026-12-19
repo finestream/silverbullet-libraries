@@ -87,7 +87,7 @@ local drSpec = {
 			},
 			version = {
 				anyOf = { { type = "integer", minimum = 1 }, { type = "null" } },
-				description = "Version of the decision, a whole number from 1 (missing counts as 1); raised by the workflow (ITAM.actions.newVersion).",
+				description = "Version of the decision, a whole number from 1 (missing counts as 1); raised by the new-version step (ITAM: New Version, ITAM.newVersion) or by the workflow, only for a change of substance.",
 			},
 			approvals = {
 				anyOf = { { type = "array", items = { type = "object" } }, { type = "null" } },
