@@ -579,12 +579,13 @@ local function clean()
 	end
 end
 local function guarded(fn)
-	local write0, pick0 = ITAM.io.write, ITAM.bar.pick
+	local write0, pick0, wf0 = ITAM.io.write, ITAM.bar.pick, ITAM.workflow()
 	clean()
 	setDr("workflow", nil)
 	local ok, err = pcall(fn)
 	ITAM.io.write, ITAM.bar.pick = write0, pick0
 	restore()
+	ITAM.useWorkflow(wf0)
 	clean()
 	check(ok, "the case failed: " .. tostring(err))
 end
@@ -761,8 +762,10 @@ guarded(function()
 	setDr("archive", F0)
 	refused(F0 .. "/Old", doc(2, "accepted"), "in the configured folder")
 	restore()
+	-- a workflow that is set and refused: none in use, so the step does not run
 	setDr("workflow", { states = {}, transitions = {} })
-	refused(T .. "Wf", doc(2, "accepted"), "workflow set")
+	ITAM.useWorkflow(function() error("refused for the test") end)
+	refused(T .. "Wf", doc(2, "accepted"), "a refused workflow set")
 end)
 '
 
@@ -814,7 +817,9 @@ guarded(function()
 	local taken = plan(doc(2), doc(3))
 	check(taken.refuse ~= nil and has(taken.refuse, T .. "Archive/Foo v2"), "name taken")
 	setDr("workflow", { states = {}, transitions = {} })
-	check(plan(doc(2), doc(3)).refuse ~= nil, "workflow set and raised")
+	ITAM.useWorkflow(function() error("refused for the test") end)
+	local refusedPlan = plan(doc(2), doc(3))
+	check(refusedPlan ~= nil and refusedPlan.refuse ~= nil and has(refusedPlan.refuse, "refused"), "a refused workflow set")
 end)
 '
 

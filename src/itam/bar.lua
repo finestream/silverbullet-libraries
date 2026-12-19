@@ -49,20 +49,6 @@ local function isDecision(fm)
 end
 
 -----------------------------------------------------------------------
--- splitText(text)
---
--- A text (line endings normalised) as its frontmatter, with both fences
--- and the line break after the closing one, and the body
------------------------------------------------------------------------
-local function splitText(text)
-	local lf = ITAM.io.normalise(text)
-	if string.sub(lf, 1, 4) ~= "---\n" then return "", lf end
-	local _, close = string.find(lf, "\n%-%-%-\n", 3)
-	if close then return string.sub(lf, 1, close), string.sub(lf, close + 1) end
-	return lf, ""
-end
-
------------------------------------------------------------------------
 -- ITAM.bar.model(name)
 --
 -- What the bar shows for a page
@@ -213,33 +199,13 @@ end
 -----------------------------------------------------------------------
 -- carryOver(page, base, changed)
 --
--- Applies the change from `base` to `changed` to a new draft: the body
--- of the draft becomes the changed body (the actions only touch the
--- frontmatter), and every frontmatter key that differs is set or
--- removed, except status, version and approvals, which the lifecycle
--- owns. Comments inside a changed frontmatter do not carry over.
+-- Applies the change from `base` to `changed` to a new draft, with
+-- ITAM.carryText (the rule shared with ITAM.newVersion)
 -----------------------------------------------------------------------
 local function carryOver(page, base, changed)
 	local draft = ITAM.io.read(page)
 	if not draft then return end
-	local draftFm = splitText(draft)
-	local _, changedBody = splitText(changed)
-	local text = draftFm .. changedBody
-	local baseFm, changedFm = ITAM.io.frontmatter(base), ITAM.io.frontmatter(changed)
-	local set, removed = {}, {}
-	local function same(a, b) return yaml.stringify({ v = a }) == yaml.stringify({ v = b }) end
-	for key, value in pairs(changedFm) do
-		if key ~= "status" and key ~= "version" and key ~= "approvals" and not same(value, baseFm[key]) then
-			set[key] = value
-		end
-	end
-	for key, _ in pairs(baseFm) do
-		if key ~= "status" and key ~= "version" and key ~= "approvals" and changedFm[key] == nil then
-			table.insert(removed, key)
-		end
-	end
-	if next(set) ~= nil or #removed > 0 then text = ITAM.setFrontmatter(text, set, removed) end
-	ITAM.io.write(page, text)
+	ITAM.io.write(page, ITAM.carryText(draft, base, changed))
 end
 
 -----------------------------------------------------------------------

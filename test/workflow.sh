@@ -1723,8 +1723,317 @@ result = ITAM.useWorkflow(copied)
 check(#result.errors == 1 and string.find(result.errors[1], "config.setLuaValue", 1, true), "refused with the message: " .. table.concat(result.errors, "|"))
 eq(ITAM.workflow(), nil, "none in use")
 -- restore
-pcall(config.set, "itam.dr.workflow", nil)
+pcall(config.set, "itam.dr.workflow", "default")
 ITAM.useWorkflow(ITAM.workflows.default)
+'
+
+# ---- a new version of a decision under the workflow (ITAM.versionPlan, ITAM.newVersion): the draft-making
+# transition runs and the change goes into the draft inside the same run
+read -r -d '' VER <<'LUA'
+local A = "Decision/Approved/VerT"
+local DRAFT = "Decision/Drafts/VerT"
+local CAROL = { name = "carol" }
+local function cleanAll()
+	clean("VerT")
+	for _, n in ipairs({ "Decision/Archive/VerT7", "Elsewhere/VerT", "Mine/VerT", "Decision/Drafts/VerT6" }) do wipe(n) end
+end
+-- every page involved and the seals page, as one text
+local function snap(...)
+	local out = {}
+	for _, n in ipairs({ ... }) do table.insert(out, tostring(get(n))) end
+	table.insert(out, tostring(get(ITAM.config().dr.seals)))
+	return table.concat(out, "\n=====\n")
+end
+-- a decision with a note, a comment and a body, sealed
+local function sealedDoc(name, version, status, seal)
+	put(name, "---\ntags: dr\nstatus: " .. status .. "\n" .. (version and ("version: " .. version .. "\n") or "")
+		.. "owner: \"@" .. ME .. "\"\ndeciders: \"@" .. ME .. ", @bob\"\nnote: old\n# a comment that has to survive\n---\n# Title\n\nBody\n")
+	if seal ~= false then ITAM.seal(name) end
+end
+-- the text a person would write: another note and another body
+local function changed(text)
+	local out = string.gsub(text, "note: old", "note: new")
+	out = string.gsub(out, "\nBody\n", "\nNew body\n")
+	return out
+end
+local function reasonOf(page, me, transition)
+	for _, entry in ipairs(ITAM.available(page, { me = me })) do
+		if entry.name == transition then return entry.reason, entry.ok end
+	end
+	return nil
+end
+local function has(text, needle) return text ~= nil and string.find(text, needle, 1, true) ~= nil end
+LUA
+
+case_ "new version, workflow: the plan, newVersion, and through to acceptance" "$VER"'
+cleanAll()
+sealedDoc(A, 2, "accepted")
+local old = get(A)
+local new = changed(old)
+local before = snap(A, DRAFT)
+local plan = ITAM.versionPlan(A, old, new)
+check(plan ~= nil and plan.refuse == nil, "a plan: " .. tostring(plan and plan.refuse))
+eq(plan.transition, "modify", "transition")
+eq(plan.label, "Modify", "label")
+eq(plan.from, 2, "from")
+eq(plan.to, 3, "to")
+eq(plan.draft, DRAFT, "draft name")
+eq(plan.question, "Start version 3 as a draft? This version stays in force.", "question")
+check(has(plan.text, "status: draft") and has(plan.text, "version: 3") and has(plan.text, "note: new")
+	and has(plan.text, "New body") and not has(plan.text, "approvals"), "the text of the draft: " .. tostring(plan.text))
+check(has(plan.text, "# a comment that has to survive"), "the comment of the frontmatter stays")
+eq(snap(A, DRAFT), before, "the plan writes nothing")
+local name, why = ITAM.newVersion(A, { text = new })
+eq(name, DRAFT, "newVersion returns the draft: " .. tostring(why))
+local fm = fmOf(DRAFT)
+eq(fm.status, "draft", "draft status")
+eq(fm.version, 3, "draft version")
+eq(fm.approvals, nil, "no approvals")
+eq(fm.note, "new", "the changed key")
+check(has(get(DRAFT), "New body") and not has(get(DRAFT), "\nBody\n"), "the proposed body")
+eq(get(DRAFT), plan.text, "the draft is the text of the plan")
+eq(get(A), old, "the page in force is byte-identical")
+eq(ITAM.sealState(A), "sealed", "and still sealed")
+eq(ITAM.unfinishedJournal(), nil, "no journal left")
+-- through to acceptance
+local ok
+ok, why = run(DRAFT, "submit")
+check(ok, "submit: " .. tostring(why))
+ok, why = run(DRAFT, "approve")
+check(ok, "approve: " .. tostring(why))
+ok, why = run(DRAFT, "approve", BOB)
+check(ok, "approve by bob: " .. tostring(why))
+eq(fmOf("Decision/Archive/VerT v2").status, "superseded", "the old version is archived")
+eq(get(DRAFT), nil, "the draft is gone")
+eq(fmOf(A).status, "accepted", "the draft is the page in force")
+eq(fmOf(A).version, 3, "at version 3")
+check(has(get(A), "New body"), "with the proposed body")
+cleanAll()
+'
+
+case_ "new version, workflow: refused by a condition, or by an open draft; changed between plan and apply" "$VER"'
+cleanAll()
+sealedDoc(A, 2, "accepted")
+local old = get(A)
+local new = changed(old)
+-- a person who is neither owner nor decider
+local why, ok = reasonOf(A, CAROL, "modify")
+check(ok == false and why ~= nil, "the condition does not hold for carol")
+local before = snap(A, DRAFT)
+local plan = ITAM.versionPlan(A, old, new, { me = CAROL })
+check(plan ~= nil and plan.refuse == why, "versionPlan refuses with the reason of the condition: " .. tostring(plan and plan.refuse))
+local name, err = ITAM.newVersion(A, { text = new, me = CAROL })
+eq(name, nil, "newVersion refuses")
+eq(err, why, "with the same reason")
+eq(snap(A, DRAFT), before, "nothing written")
+-- a draft is open: the condition of the transition says so and names it
+plan = ITAM.versionPlan(A, old, new)
+check(plan ~= nil and plan.refuse == nil, "a plan before the draft")
+put(DRAFT, "---\ntags: dr\nstatus: draft\nversion: 3\nowner: \"@" .. ME .. "\"\n---\n# Open\n")
+before = snap(A, DRAFT)
+plan = ITAM.versionPlan(A, old, new)
+check(plan ~= nil and has(plan.refuse, DRAFT) and has(plan.refuse, "open as a draft"), "an open draft refuses, naming it: " .. tostring(plan and plan.refuse))
+name, err = ITAM.newVersion(A, { text = new })
+eq(name, nil, "newVersion refuses with a draft open (changed between plan and apply)")
+check(has(err, DRAFT) and has(err, "open as a draft"), "the reason names the draft: " .. tostring(err))
+eq(snap(A, DRAFT), before, "nothing written")
+cleanAll()
+'
+
+case_ "new version, workflow: a draft, states without a draft-making transition, a seal that does not hold" "$VER"'
+cleanAll()
+-- a draft is edited in place: a body change is no plan, status, version and approvals are the workflow'"'"'s
+local D6 = "Decision/Drafts/VerT6"
+sealedDoc(D6, 1, "draft", false)
+local d = get(D6)
+eq(ITAM.versionPlan(D6, d, changed(d)), nil, "a body and key change of a draft is no plan")
+local p = ITAM.versionPlan(D6, d, ITAM.setFrontmatter(d, { status = "proposed" }))
+check(p ~= nil and p.refuse ~= nil, "status of a draft")
+p = ITAM.versionPlan(D6, d, ITAM.setFrontmatter(d, { version = 2 }))
+check(p ~= nil and p.refuse ~= nil, "version of a draft")
+p = ITAM.versionPlan(D6, d, ITAM.setFrontmatter(d, { approvals = { { by = "@x" } } }))
+check(p ~= nil and p.refuse ~= nil, "approvals of a draft")
+local name, err = ITAM.newVersion(D6, { text = changed(d) })
+eq(name, nil, "newVersion on a draft")
+eq(err, "no new version: write the page", "the caller writes the page")
+wipe(D6)
+-- sealed states the workflow makes no draft from
+for _, state in ipairs({ "proposed", "superseded", "rejected", "deprecated" }) do
+	local page = "Decision/Archive/VerT7"
+	sealedDoc(page, 2, state)
+	local text = get(page)
+	local before = snap(page)
+	p = ITAM.versionPlan(page, text, changed(text))
+	check(p ~= nil and has(p.refuse, state), state .. ": refused, naming the state: " .. tostring(p and p.refuse))
+	name, err = ITAM.newVersion(page, { text = changed(text) })
+	eq(name, nil, state .. ": newVersion refuses")
+	check(has(err, state), state .. ": the reason names the state: " .. tostring(err))
+	eq(snap(page), before, state .. ": nothing written")
+end
+wipe("Decision/Archive/VerT7")
+-- the seal does not hold: changed after sealing, and no seal
+sealedDoc(A, 2, "accepted")
+put(A, get(A) .. "Edited after sealing.\n")
+eq(ITAM.sealState(A), "changed", "the seal does not match")
+local text = get(A)
+local before = snap(A)
+p = ITAM.versionPlan(A, text, changed(text))
+check(p ~= nil and p.refuse ~= nil, "a changed page is refused")
+name, err = ITAM.newVersion(A, { text = changed(text) })
+eq(name, nil, "newVersion refuses a changed page")
+eq(snap(A), before, "nothing written (changed)")
+-- a page of another name, which never had a seal
+local U = "Decision/Approved/VerT8"
+sealedDoc(U, 2, "accepted", false)
+eq(ITAM.sealState(U), "unsealed", "no seal")
+text = get(U)
+before = snap(U)
+p = ITAM.versionPlan(U, text, changed(text))
+check(p ~= nil and p.refuse ~= nil, "a page without a seal is refused")
+name, err = ITAM.newVersion(U, { text = changed(text) })
+eq(name, nil, "newVersion refuses a page without a seal")
+eq(snap(U), before, "nothing written (unsealed)")
+wipe(U)
+cleanAll()
+'
+
+case_ "new version, workflow: the version, status and approvals of the proposed text" "$VER"'
+cleanAll()
+sealedDoc(A, 2, "accepted")
+local old = get(A)
+local new = changed(old)
+local function plan(text) return ITAM.versionPlan(A, old, text) end
+local function withVersion(v) return ITAM.setFrontmatter(new, { version = v }) end
+local p = plan(new)
+check(p ~= nil and p.refuse == nil and p.to == 3, "version unchanged: a plan")
+p = plan(withVersion(2))
+check(p ~= nil and p.refuse == nil and p.to == 3, "version written as 2: a plan")
+p = plan(withVersion(3))
+check(p ~= nil and p.refuse == nil and p.to == 3, "version n+1: a plan")
+check(not has(p.text, "version: 4") and has(p.text, "version: 3"), "the draft gets n+1")
+p = plan(withVersion(4))
+check(p ~= nil and has(p.refuse, "status, version and approvals"), "n+2 is refused")
+p = plan(withVersion(1))
+check(p ~= nil and p.refuse ~= nil, "lowered is refused")
+p = plan(ITAM.setFrontmatter(new, {}, { "version" }))
+check(p ~= nil and p.refuse ~= nil, "removed while n > 1 is refused")
+p = plan(ITAM.setFrontmatter(new, { status = "draft" }))
+check(p ~= nil and has(p.refuse, "status, version and approvals"), "status is refused")
+p = plan(ITAM.setFrontmatter(new, { approvals = { { by = "@x" } } }))
+check(p ~= nil and has(p.refuse, "status, version and approvals"), "approvals are refused")
+local before = snap(A, DRAFT)
+local name, err = ITAM.newVersion(A, { text = withVersion(4) })
+eq(name, nil, "newVersion refuses n+2")
+eq(snap(A, DRAFT), before, "nothing written")
+cleanAll()
+'
+
+case_ "new version, workflow: a failure inside the run rewinds everything" "$VER"'
+cleanAll()
+sealedDoc(A, 2, "accepted")
+local old = get(A)
+local new = changed(old)
+local before = snap(A, DRAFT)
+local carry0 = ITAM.carryText
+local calls = 0
+-- the first call is the plan (outside the run), the second the carry-over inside it
+ITAM.carryText = function(...)
+	calls = calls + 1
+	if calls == 1 then return carry0(...) end
+	error("boom in the carry-over")
+end
+local ok, name, err = pcall(ITAM.newVersion, A, { text = new })
+ITAM.carryText = carry0
+check(ok, "no error escapes: " .. tostring(name))
+eq(name, nil, "newVersion returns nil")
+check(has(err, "boom"), "and the reason: " .. tostring(err))
+eq(snap(A, DRAFT), before, "nothing written: no draft, the page in force byte-identical")
+eq(ITAM.sealState(A), "sealed", "still sealed")
+eq(ITAM.unfinishedJournal(), nil, "no journal left")
+cleanAll()
+'
+
+case_ "new version, workflow: no constants (other names, another folder, an action of the space)" "$VER"'
+cleanAll()
+local c, a = ITAM.cond, ITAM.actions
+local function build(actions, label)
+	return {
+		states = {
+			ent = { dot = "🟤" },
+			rev = { dot = "🟡", active = true, sealed = true },
+			live = { dot = "🟢", active = true, sealed = true, inForce = true },
+			gone = { dot = "⚪", sealed = true },
+		},
+		transitions = {
+			{ name = "go", label = "Go", from = "ent", to = "rev",
+				when = { c.isOwnerOr("deciders"), c.hasRole("deciders") },
+				actions = { a.assignId, a.resolve("deciders"), a.requestVotes("deciders") } },
+			{ name = "approve", label = "Approve", from = "rev", to = "rev",
+				when = { c.isIn("deciders"), c.notYetVoted }, actions = { a.vote("approve") } },
+			{ name = "accept", label = "Accepted", from = "rev", to = "live", auto = true,
+				when = { c.quorum("approve") },
+				actions = { a.archiveCurrent("Decision/Archive/", "gone"), a.moveTo("Decision/Approved/") } },
+			{ name = "rework", label = label, from = "live", to = "ent",
+				when = { c.isOwnerOr("deciders"), c.noOpenDraft }, actions = actions },
+		},
+	}
+end
+local function sealedLive()
+	sealedDoc(A, 2, "live")
+	return get(A)
+end
+-- another name and label, copyToDraft to another folder
+local result = ITAM.useWorkflow(build({ a.copyToDraft("Elsewhere/"), a.newVersion }, "Rework it"))
+eq(#result.errors, 0, "the workflow is valid: " .. table.concat(result.errors, "|"))
+local old = sealedLive()
+local new = changed(old)
+local p = ITAM.versionPlan(A, old, new)
+check(p ~= nil and p.refuse == nil, "a plan: " .. tostring(p and p.refuse))
+eq(p.transition, "rework", "the transition of this workflow")
+eq(p.label, "Rework it", "its label")
+eq(p.draft, "Elsewhere/VerT", "the folder of copyToDraft")
+local name, err = ITAM.newVersion(A, { text = new })
+eq(name, "Elsewhere/VerT", "newVersion writes there: " .. tostring(err))
+eq((fmOf("Elsewhere/VerT") or {}).status, "ent", "the state of this workflow")
+eq((fmOf("Elsewhere/VerT") or {}).version, 3, "version 3")
+eq(get(A), old, "the page in force is untouched")
+wipe("Elsewhere/VerT")
+-- an action of the space'"'"'s own makes the draft: no name in the plan, the real page returned
+local own = function(ctx)
+	local target = "Mine/" .. string.match(ctx.page, "[^/]+$")
+	ctx.write(target, ITAM.setFrontmatter(ctx.text, { status = ctx.to }, { "approvals" }))
+	ctx.page = target
+end
+result = ITAM.useWorkflow(build({ own, a.newVersion }, "Rework it"))
+eq(#result.errors, 0, "the second workflow is valid: " .. table.concat(result.errors, "|"))
+old = sealedLive()
+new = changed(old)
+p = ITAM.versionPlan(A, old, new)
+check(p ~= nil and p.refuse == nil, "a plan with an action of the space: " .. tostring(p and p.refuse))
+eq(p.draft, nil, "no draft name")
+name, err = ITAM.newVersion(A, { text = new })
+eq(name, "Mine/VerT", "newVersion returns the real page: " .. tostring(err))
+check(has(get("Mine/VerT"), "New body"), "with the change")
+cleanAll()
+'
+
+case_ "new version, workflow: a refused workflow refuses, and a page that is not a decision is no step" "$VER"'
+cleanAll()
+sealedDoc(A, 2, "accepted")
+local old = get(A)
+local new = changed(old)
+local before = snap(A, DRAFT)
+ITAM.useWorkflow(function() error("refused for the test") end)
+eq(ITAM.workflow(), nil, "none in use")
+local p = ITAM.versionPlan(A, old, new)
+check(p ~= nil and has(p.refuse, "refused"), "versionPlan refuses: " .. tostring(p and p.refuse))
+local name, err = ITAM.newVersion(A, { text = new })
+eq(name, nil, "newVersion refuses")
+eq(snap(A, DRAFT), before, "nothing written")
+ITAM.useWorkflow(ITAM.workflows.default)
+local other = string.gsub(old, "tags: dr", "tags: other")
+eq(ITAM.versionPlan(A, other, changed(other)), nil, "not tagged dr: nil")
+cleanAll()
 '
 
 echo
