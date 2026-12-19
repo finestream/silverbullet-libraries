@@ -10,6 +10,7 @@ frontmatter: |
   ${ITAM.statusLine("dr")}
   area:  # one value or a list [a, b]: ${ITAM.hint("areas")}
   date: "${date.today()}"
+  version: 1
   deciders: "${ITAM.drDefault("deciders")}"
   owner: "${ITAM.drDefault("owner")}"
   lastReviewed: "${date.today()}"
