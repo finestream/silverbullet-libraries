@@ -1723,7 +1723,7 @@ result = ITAM.useWorkflow(copied)
 check(#result.errors == 1 and string.find(result.errors[1], "config.setLuaValue", 1, true), "refused with the message: " .. table.concat(result.errors, "|"))
 eq(ITAM.workflow(), nil, "none in use")
 -- restore
-pcall(config.set, "itam.dr.workflow", nil)
+pcall(config.set, "itam.dr.workflow", "default")
 ITAM.useWorkflow(ITAM.workflows.default)
 '
 
