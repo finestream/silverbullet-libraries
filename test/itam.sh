@@ -8,8 +8,8 @@
 # Same method as test/workflow.sh and test/utilities.sh: every case is a Lua script sent to the Runtime API
 # (/.runtime/lua_script) that collects the failures of its checks in the list F and returns them as one
 # text; an empty text is a pass. The cases read the made-up set-up in test/space/Computer/ and the `itam`
-# settings the Makefile writes (ITAM_ROOT, ITAM_SITES, ITAM_AREAS, ITAM_DECIDERS, ITAM_JOB_STATUSES). They
-# write no page. The decision lifecycle itself is test/workflow.sh; because that one runs with a workflow,
+# settings the Makefile writes (ITAM_ROOT, ITAM_SITES, ITAM_AREAS, ITAM_DECIDERS, ITAM_JOB_STATUSES). Except for the
+# new-version cases at the end, which write and delete their own pages, they write no page. The decision lifecycle itself is test/workflow.sh; because that one runs with a workflow,
 # the cases here assert nothing about the status values of a decision. Needs bash, curl and jq.
 set -u
 url=$1 token=$2
@@ -550,6 +550,351 @@ if dr and dr.schema then
 	check(problem({ informed = 5 }) ~= nil, "a number is no people")
 	check(problem({ deciders = { 1 } }) ~= nil, "a list of numbers is no people")
 end
+'
+
+# ---- new versions of a decision (ITAM.newVersion, ITAM.versionPlan): these cases write pages under
+# ITAMVersionTest/, ITAMVersionArchive*/ and ITAMVTop, and delete them again
+read -r -d '' NV <<'LUA'
+local T, F0 = "ITAMVersionTest/", "ITAMVersionArchive"
+local today = os.date("%Y-%m-%d")
+local original = config.get("itam", {})
+local function setDr(key, value)
+	local cfg = {}
+	for k, v in pairs(original) do cfg[k] = v end
+	local dr = {}
+	for k, v in pairs(original.dr or {}) do dr[k] = v end
+	dr.workflow = nil -- the test space sets a workflow; these cases are about the step without one
+	dr[key] = value
+	cfg.dr = dr
+	config.set("itam", cfg)
+end
+local function restore() config.set("itam", original) end
+local function clean()
+	for _, p in ipairs(space.listPages()) do
+		local n = p.name
+		if string.sub(n, 1, #T) == T or string.sub(n, 1, #F0) == F0
+			or string.sub(n, 1, 8) == "ITAMVTop" or string.sub(n, 1, 15) == "Archive/ITAMVTop" then
+			pcall(space.deletePage, n)
+		end
+	end
+end
+local function guarded(fn)
+	local write0, pick0 = ITAM.io.write, ITAM.bar.pick
+	clean()
+	setDr("workflow", nil)
+	local ok, err = pcall(fn)
+	ITAM.io.write, ITAM.bar.pick = write0, pick0
+	restore()
+	clean()
+	check(ok, "the case failed: " .. tostring(err))
+end
+local function doc(version, status, supersedes, tags)
+	local fm = "---\ntags: " .. (tags or "dr") .. "\nstatus: " .. (status or "accepted") .. "\n"
+	if version then fm = fm .. "version: " .. version .. "\n" end
+	return fm .. "owner: \"@me\"  # keep this comment\n" .. (supersedes or "") .. "---\n# D\n\nBody text.\n<!-- a comment -->\n"
+end
+local LINKS = "supersedes:\n  - \"[[" .. T .. "Other]]\"\n  - \"[[" .. F0 .. "/Other v1]]\"\n"
+local function linksOf(text)
+	local out = {}
+	for _, v in ipairs(ITAM.list(ITAM.io.frontmatter(text).supersedes)) do table.insert(out, ITAM.unlink(v)) end
+	return table.concat(out, ",")
+end
+-- the text without the lines the step sets
+local function stripped(text)
+	local out = {}
+	for line in string.gmatch(text .. "\n", "(.-)\n") do
+		if not (string.match(line, "^version:") or string.match(line, "^date:") or string.match(line, "^supersedes:") or string.match(line, "^  %- ")) then
+			table.insert(out, line)
+		end
+	end
+	return table.concat(out, "\n")
+end
+local function read(name)
+	local ok, text = pcall(space.readPage, name)
+	if ok then return text end
+	return nil
+end
+local function count() return #space.listPages() end
+local function pause(ms)
+	js.window.eval("new Promise(function (r) { setTimeout(r, " .. ms .. "); })")
+end
+local function superseded(text)
+	local out = string.gsub(text, "status: accepted", "status: superseded")
+	return out
+end
+LUA
+
+case_ "new version: the copy, the page, the links and every other line" "$NV"'
+guarded(function()
+	setDr("archive", F0)
+	local D = T .. "Area/Foo"
+	local old = doc(2, "accepted", LINKS)
+	space.writePage(D, old)
+	local A, err = ITAM.newVersion(D)
+	eq(A, F0 .. "/Foo v2", "the archive name (" .. tostring(err) .. ")")
+	eq(read(A), superseded(old), "the copy is the old text with status superseded")
+	local new = read(D)
+	local fm = ITAM.io.frontmatter(new)
+	eq(fm.version, 3, "version raised")
+	eq(fm.date, today, "date today")
+	eq(linksOf(new), T .. "Other," .. F0 .. "/Other v1," .. tostring(A), "both earlier links and the copy")
+	eq(stripped(new), stripped(old), "every other line is as it was")
+	check(has(new, "# keep this comment") and has(new, "<!-- a comment -->"), "comments stay")
+	eq(fm.status, "accepted", "the status of the page stays")
+end)
+'
+
+case_ "new version: a missing version is 1" "$NV"'
+guarded(function()
+	setDr("archive", F0)
+	local D = T .. "Foo"
+	space.writePage(D, doc(nil, "accepted"))
+	local A = ITAM.newVersion(D)
+	eq(A, F0 .. "/Foo v1", "the copy is named v1")
+	eq(ITAM.io.frontmatter(read(D)).version, 2, "the page gets version 2")
+end)
+'
+
+case_ "new version: a chain keeps the other links and replaces the previous version" "$NV"'
+guarded(function()
+	setDr("archive", F0)
+	local D = T .. "Foo"
+	space.writePage(D, doc(1, "accepted", LINKS))
+	local A1 = ITAM.newVersion(D)
+	local A2 = ITAM.newVersion(D)
+	eq(A1, F0 .. "/Foo v1", "first copy")
+	eq(A2, F0 .. "/Foo v2", "second copy")
+	check(has(linksOf(read(A2)), tostring(A1)), "the second copy names the first")
+	eq(linksOf(read(D)), T .. "Other," .. F0 .. "/Other v1," .. tostring(A2), "only the link to the previous version was replaced")
+	eq(ITAM.io.frontmatter(read(D)).version, 3, "version 3")
+end)
+'
+
+case_ "new version: a name taken by another text, or by the same text" "$NV"'
+guarded(function()
+	setDr("archive", F0)
+	local D = T .. "Foo"
+	local old = doc(2, "accepted", LINKS)
+	local A = F0 .. "/Foo v2"
+	space.writePage(D, old)
+	space.writePage(A, "something else")
+	local got, err = ITAM.newVersion(D)
+	eq(got, nil, "refused")
+	check(has(tostring(err), A), "the message names the page")
+	eq(read(D), old, "the page is as it was")
+	eq(read(A), "something else", "the other page is as it was")
+	space.writePage(A, superseded(old))
+	local before = count()
+	got = ITAM.newVersion(D)
+	eq(got, A, "the identical copy is reused")
+	eq(read(A), superseded(old), "the copy is unchanged")
+	eq(count(), before, "no other page")
+	eq(ITAM.io.frontmatter(read(D)).version, 3, "the page is updated")
+end)
+'
+
+case_ "new version: failures after and before the copy" "$NV"'
+guarded(function()
+	setDr("archive", F0)
+	local D = T .. "Foo"
+	local old = doc(2, "accepted", LINKS)
+	local A = F0 .. "/Foo v2"
+	space.writePage(D, old)
+	local write0 = ITAM.io.write
+	ITAM.io.write = function(name, text)
+		if name == D then error("the update fails") end
+		return write0(name, text)
+	end
+	local got = ITAM.newVersion(D)
+	eq(got, nil, "the update fails")
+	check(read(A) ~= nil, "the copy exists")
+	eq(read(D), old, "the page is unchanged")
+	ITAM.io.write = write0
+	eq(ITAM.newVersion(D), A, "a rerun finishes")
+	eq(ITAM.io.frontmatter(read(D)).version, 3, "version raised by the rerun")
+	eq(linksOf(read(D)), T .. "Other," .. F0 .. "/Other v1," .. A, "the links of the rerun")
+	-- the copy cannot be written
+	local D2 = T .. "Bar"
+	space.writePage(D2, old)
+	ITAM.io.write = function(name, text)
+		error("the copy fails")
+	end
+	got = ITAM.newVersion(D2)
+	ITAM.io.write = write0
+	eq(got, nil, "the copy fails")
+	eq(read(D2), old, "no page changed")
+	eq(read(F0 .. "/Bar v2"), nil, "no copy")
+end)
+'
+
+case_ "new version: the archive folder, set or not" "$NV"'
+guarded(function()
+	local old = doc(2, "accepted")
+	local D = T .. "Area/Foo"
+	space.writePage(D, old)
+	eq(ITAM.newVersion(D), T .. "Area/Archive/Foo v2", "next to the decision")
+	space.writePage("ITAMVTop", old)
+	eq(ITAM.newVersion("ITAMVTop"), "Archive/ITAMVTop v2", "top level")
+	for _, set in ipairs({ F0, F0 .. "/" }) do
+		setDr("archive", set)
+		local page = T .. "Set" .. #set
+		space.writePage(page, old)
+		eq(ITAM.newVersion(page), F0 .. "/Set" .. #set .. " v2", "set as " .. set)
+	end
+end)
+'
+
+case_ "new version: refused pages" "$NV"'
+guarded(function()
+	local function refused(page, text, message)
+		space.writePage(page, text)
+		local before, n = read(page), count()
+		local got, err = ITAM.newVersion(page)
+		eq(got, nil, message .. ": refused")
+		check(err ~= nil, message .. ": a reason")
+		eq(read(page), before, message .. ": page unchanged")
+		eq(count(), n, message .. ": nothing written")
+	end
+	refused(T .. "NoDr", doc(2, "accepted", nil, "other"), "not a decision")
+	refused(T .. "Archive/Old", doc(2, "accepted"), "in the Archive subfolder")
+	refused(T .. "Sup", doc(2, "superseded"), "status superseded")
+	setDr("archive", F0)
+	refused(F0 .. "/Old", doc(2, "accepted"), "in the configured folder")
+	restore()
+	setDr("workflow", { states = {}, transitions = {} })
+	refused(T .. "Wf", doc(2, "accepted"), "workflow set")
+end)
+'
+
+case_ "new version: options.text is written once" "$NV"'
+guarded(function()
+	setDr("archive", F0)
+	local D = T .. "Foo"
+	local old = doc(2, "accepted", LINKS)
+	space.writePage(D, old)
+	local writes = 0
+	local write0 = ITAM.io.write
+	ITAM.io.write = function(name, text)
+		if name == D then writes = writes + 1 end
+		return write0(name, text)
+	end
+	local given = string.gsub(doc(3, "accepted", LINKS), "Body text", "New body")
+	local A = ITAM.newVersion(D, { text = given })
+	ITAM.io.write = write0
+	eq(A, F0 .. "/Foo v2", "archive name")
+	local new = read(D)
+	check(has(new, "New body"), "the given text")
+	eq(ITAM.io.frontmatter(new).version, 3, "version")
+	eq(ITAM.io.frontmatter(new).date, today, "date")
+	eq(linksOf(new), T .. "Other," .. F0 .. "/Other v1," .. tostring(A), "supersedes")
+	eq(read(A), superseded(old), "the copy holds the old text")
+	eq(writes, 1, "the page is written once")
+	local got = ITAM.newVersion(D, { text = doc(7, "accepted") })
+	eq(got, nil, "a wrong version in the text is refused")
+end)
+'
+
+case_ "version plan: one case per row" "$NV"'
+guarded(function()
+	local P = T .. "Foo"
+	local function plan(a, b, page) return ITAM.versionPlan(page or P, a, b) end
+	eq(plan(doc(2), doc(2)), nil, "unchanged")
+	local p = plan(doc(2), doc(3))
+	check(p ~= nil and p.from == 2 and p.to == 3 and p.archive == T .. "Archive/Foo v2", "plus one is a plan with the archive name")
+	check(plan(doc(2), doc(4)).refuse ~= nil, "plus two")
+	check(plan(doc(3), doc(2)).refuse ~= nil, "lowered")
+	check(plan(doc(3), doc(nil)).refuse ~= nil, "removed from 3")
+	eq(plan(doc(nil), doc(nil)), nil, "missing to missing")
+	p = plan(doc(nil), doc(2))
+	check(p ~= nil and p.from == 1 and p.to == 2, "missing to 2")
+	eq(plan(doc(2, "accepted", nil, "other"), doc(3, "accepted", nil, "other")), nil, "not a decision")
+	check(plan(doc(2), doc(3), T .. "Archive/Foo").refuse ~= nil, "archived by folder")
+	check(plan(doc(2, "superseded"), doc(3, "superseded")).refuse ~= nil, "archived by status")
+	space.writePage(T .. "Archive/Foo v2", "another text")
+	local taken = plan(doc(2), doc(3))
+	check(taken.refuse ~= nil and has(taken.refuse, T .. "Archive/Foo v2"), "name taken")
+	setDr("workflow", { states = {}, transitions = {} })
+	check(plan(doc(2), doc(3)).refuse ~= nil, "workflow set and raised")
+end)
+'
+
+case_ "new version: the command on an open page" "$NV"'
+guarded(function()
+	setDr("archive", F0)
+	local D = T .. "Foo"
+	space.writePage(D, doc(2, "accepted", LINKS))
+	editor.navigate(D)
+	for _ = 1, 40 do
+		if editor.getCurrentPage() == D then break end
+		pause(250)
+	end
+	pause(500)
+	local question = nil
+	ITAM.bar.pick = function(spec)
+		question = spec.help
+		return spec.options[2]
+	end
+	local direct = 0
+	local page0 = space.writePage
+	space.writePage = function(name, text)
+		if name == D then direct = direct + 1 end
+		return page0(name, text)
+	end
+	local ok, err = pcall(editor.invokeCommand, "ITAM: New Version")
+	space.writePage = page0
+	check(ok, "the command ran: " .. tostring(err))
+	pause(500)
+	check(question ~= nil and has(question, "Archive version 2 as " .. F0 .. "/Foo v2 and start version 3?"), "the question: " .. tostring(question))
+	eq(ITAM.io.frontmatter(editor.getText()).version, 3, "the editor shows version 3")
+	eq(direct, 0, "the page was updated through the editor")
+	check(read(F0 .. "/Foo v2") ~= nil, "the copy exists")
+	local other = ITAM.pages("dr")[1]
+	if other then
+		editor.navigate(other.name)
+		pause(500)
+	end
+end)
+'
+
+case_ "new version: bad versions are refused; the template has version 1" "$NV"'
+local dr = config.get("tags", {})["dr"]
+check(dr ~= nil and dr.schema ~= nil, "the dr tag has a schema")
+if dr and dr.schema then
+	local function problem(extra)
+		local o = { status = ITAM.drStatuses[1], id = 7 }
+		for k, v in pairs(extra) do o[k] = v end
+		return jsonschema.validateObject(dr.schema, o)
+	end
+	for _, v in ipairs({ 0, -1, 1.5, "2" }) do
+		check(problem({ version = v }) ~= nil, "the schema refuses version " .. tostring(v))
+		if type(dr.validate) == "function" then
+			local message = dr.validate({ status = ITAM.drStatuses[1], version = v })
+			eq(message, "version must be a whole number of 1 or more", "the message for " .. tostring(v))
+		end
+	end
+	eq(problem({}), nil, "a missing version passes")
+	eq(problem({ version = 2 }), nil, "version 2 passes")
+	check(has(dr.schema.properties.version.description, "only for a change of substance"), "the description")
+end
+local ok, text = pcall(space.readPage, "Library/Finestream/ITAM/Templates/Decision")
+check(ok and has(text, "\n  version: 1\n"), "the Decision template has version: 1")
+'
+
+case_ "new version: no constants, two archive folders and two decisions" "$NV"'
+guarded(function()
+	local old = doc(2, "accepted")
+	space.writePage(T .. "A", old)
+	setDr("archive", F0 .. "2")
+	eq(ITAM.newVersion(T .. "A"), F0 .. "2/A v2", "first folder")
+	space.writePage(T .. "B", old)
+	setDr("archive", F0 .. "3/")
+	eq(ITAM.newVersion(T .. "B"), F0 .. "3/B v2", "second folder")
+	setDr("archive", nil)
+	space.writePage(T .. "X/One", old)
+	space.writePage(T .. "Y/Two", old)
+	eq(ITAM.newVersion(T .. "X/One"), T .. "X/Archive/One v2", "own folder of the first")
+	eq(ITAM.newVersion(T .. "Y/Two"), T .. "Y/Archive/Two v2", "own folder of the second")
+end)
 '
 
 echo

@@ -69,6 +69,9 @@ ITAM.defaults = {
 		-- a function that returns such a table (called once, when the library loads, so
 		-- that it can use ITAM.cond and ITAM.actions); its `states` replace `statuses`.
 		workflow = nil,
+		-- Where the versions of decisions are archived (ITAM.newVersion), with or without a
+		-- trailing "/"; nil: the subfolder `Archive` of the decision's own folder
+		archive = nil,
 		-- The page that holds the seals, the acknowledgements and the journal
 		seals = "Library/Finestream/ITAM Seals",
 		-- The lifecycle: the `status` values of a decision in their order; the

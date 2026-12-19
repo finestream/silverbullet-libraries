@@ -2090,6 +2090,246 @@ function ITAM.progress(name)
 end
 
 -----------------------------------------------------------------------
+-- New versions of a decision, without a workflow
+--
+-- ITAM.newVersion(page, options) archives the version in force as a copy
+-- and raises `version` of the page, whose name never changes.
+-- ITAM.versionPlan(page, oldText, newText) says what such a step would
+-- do (the Proposals library asks before it applies a proposal). The
+-- archive folder is `dr.archive` (every version of every decision), or
+-- else the subfolder `Archive` of the folder of the decision.
+-----------------------------------------------------------------------
+
+-----------------------------------------------------------------------
+-- ITAM.archiveFolder(page)
+--
+-- The folder the versions of a decision are archived in, with a
+-- trailing "/": the configured `dr.archive`, or else `Archive/` in the
+-- folder of the page (`Archive/` at the top level)
+-----------------------------------------------------------------------
+function ITAM.archiveFolder(page)
+	local set = ITAM.config().dr.archive
+	if type(set) == "string" and set ~= "" then
+		if string.sub(set, -1) ~= "/" then set = set .. "/" end
+		return set
+	end
+	return folderOf(page) .. "Archive/"
+end
+
+-----------------------------------------------------------------------
+-- ITAM.isArchived(page, fm)
+--
+-- Whether a page counts as an archived version: `status: superseded`,
+-- or it lies in its archive folder (with `dr.archive` inside that
+-- folder; without, its own folder is an `Archive` subfolder)
+-----------------------------------------------------------------------
+function ITAM.isArchived(page, fm)
+	if fm and fm.status == "superseded" then return true end
+	local set = ITAM.config().dr.archive
+	if type(set) == "string" and set ~= "" then
+		local folder = ITAM.archiveFolder(page)
+		return string.sub(page, 1, #folder) == folder
+	end
+	local folder = folderOf(page)
+	return folder == "Archive/" or string.sub(folder, -9) == "/Archive/"
+end
+
+-----------------------------------------------------------------------
+-- archiveName(page, n)
+--
+-- "<archive folder>/<last part of the name> v<n>"
+-----------------------------------------------------------------------
+local function archiveName(page, n)
+	return ITAM.archiveFolder(page) .. shortOf(page) .. " v" .. tostring(n)
+end
+
+-----------------------------------------------------------------------
+-- isEarlierVersion(page, link)
+--
+-- Whether a `supersedes` link points to an earlier version of the same
+-- decision: "<archive folder>/<last part of the name> v<k>"
+-----------------------------------------------------------------------
+local function isEarlierVersion(page, link)
+	local target = ITAM.unlink(link)
+	if type(target) ~= "string" then return false end
+	local prefix = ITAM.archiveFolder(page) .. shortOf(page) .. " v"
+	return string.sub(target, 1, #prefix) == prefix and string.match(string.sub(target, #prefix + 1), "^%d+$") ~= nil
+end
+
+-----------------------------------------------------------------------
+-- versionRefusal(page, text)
+--
+-- Why a page gets no new version, nil when it may: not a decision, an
+-- archived version, or a workflow in use (it makes the versions)
+-----------------------------------------------------------------------
+local function versionRefusal(page, fm)
+	if not ITAM.hasTag(fm, "dr") then return page .. " is not a decision (tag dr)" end
+	if ITAM.isArchived(page, fm) then return page .. " is an archived version: archived versions are not edited" end
+	if ITAM.config().dr.workflow ~= nil then return "versions are made by the workflow (dr.workflow is set)" end
+	return nil
+end
+
+-----------------------------------------------------------------------
+-- copyOf(text)
+--
+-- The archive copy of a page text: the text with `status: superseded`
+-----------------------------------------------------------------------
+local function copyOf(text)
+	return ITAM.setFrontmatter(text, { status = "superseded" })
+end
+
+-----------------------------------------------------------------------
+-- takenBy(name, copy)
+--
+-- The message when the page `name` exists with another text than `copy`
+-----------------------------------------------------------------------
+local function takenBy(name, copy)
+	local existing = readText(name)
+	if existing ~= nil and normalise(existing) ~= normalise(copy) then
+		return "the archive name " .. name .. " is taken by another page"
+	end
+	return nil
+end
+
+-----------------------------------------------------------------------
+-- ITAM.versionPlan(page, oldText, newText)
+--
+-- What a new version would do, decided on the page as it is (`oldText`)
+-- and the text that would be written (`newText`).
+--
+-- Returns: nil (no step), { from, to, archive } or { refuse = reason }
+-----------------------------------------------------------------------
+function ITAM.versionPlan(page, oldText, newText)
+	local oldFm, newFm = parseFrontmatter(oldText), parseFrontmatter(newText)
+	if not ITAM.hasTag(oldFm, "dr") then return nil end
+	if ITAM.isArchived(page, oldFm) then
+		return { refuse = page .. " is an archived version: archived versions are not edited" }
+	end
+	local from = versionOf(oldFm)
+	local to = newFm.version
+	if to == nil then
+		if from > 1 then return { refuse = "version of " .. page .. " is removed: it is " .. from } end
+		return nil
+	end
+	to = tonumber(to)
+	if to == nil then return { refuse = "version of " .. page .. " is not a number" } end
+	if to == from then return nil end
+	if to < from then return { refuse = "version of " .. page .. " is lowered from " .. from .. " to " .. to } end
+	if ITAM.config().dr.workflow ~= nil then
+		return { refuse = "versions are made by the workflow (dr.workflow is set)" }
+	end
+	if to > from + 1 then return { refuse = "version of " .. page .. " is raised by more than one: raise it by one" } end
+	local archive = archiveName(page, from)
+	local taken = takenBy(archive, copyOf(oldText))
+	if taken then return { refuse = taken } end
+	return { from = from, to = to, archive = archive }
+end
+
+-----------------------------------------------------------------------
+-- ITAM.newVersion(page, options)
+--
+-- Archives the page as "<archive folder>/<name> v<n>" (the text with
+-- `status: superseded`, written first) and raises the page to version
+-- n+1: `date` today and `supersedes` without the links to earlier
+-- versions of this decision, plus a link to the copy. With
+-- options.text the page gets that text (its `version` must be n+1)
+-- instead of its current one, in one write. A copy that exists with
+-- the same text is reused; with another text the step refuses. When the
+-- update of the page fails, the copy stays and a rerun finishes.
+--
+-- Returns: the name of the archive page, or nil and the reason
+-----------------------------------------------------------------------
+function ITAM.newVersion(page, options)
+	options = options or {}
+	local text = ITAM.io.read(page)
+	if text == nil then return nil, page .. " does not exist" end
+	local fm = parseFrontmatter(text)
+	local refusal = versionRefusal(page, fm)
+	if refusal then return nil, refusal end
+	local n = versionOf(fm)
+	local archive = archiveName(page, n)
+	local copy = copyOf(text)
+	local taken = takenBy(archive, copy)
+	if taken then return nil, taken end
+	local base = text
+	if options.text ~= nil then
+		base = options.text
+		if versionOf(parseFrontmatter(base)) ~= n + 1 or parseFrontmatter(base).version == nil then
+			return nil, "the text given for " .. page .. " must have version " .. (n + 1)
+		end
+	end
+	local links = {}
+	for _, link in ipairs(ITAM.list(parseFrontmatter(base).supersedes)) do
+		if not isEarlierVersion(page, link) then table.insert(links, link) end
+	end
+	table.insert(links, "[[" .. archive .. "]]")
+	local updated = ITAM.setFrontmatter(base, { version = n + 1, date = os.date("%Y-%m-%d"), supersedes = links })
+	if readText(archive) == nil then
+		local ok, err = pcall(ITAM.io.write, archive, copy)
+		if not ok then return nil, "the copy " .. archive .. " was not written: " .. tostring(err) end
+	end
+	local ok, err = pcall(ITAM.io.write, page, updated)
+	if not ok then
+		return nil, "the copy " .. archive .. " was written, but " .. page .. " was not updated (run the step again): " .. tostring(err)
+	end
+	return archive
+end
+
+-----------------------------------------------------------------------
+-- ITAM.versionConfirm(question)
+--
+-- Asks whether to go on, as a picker with Cancel first (Enter cancels);
+-- replaceable like ITAM.bar.pick, which it calls.
+--
+-- Returns: true for yes
+-----------------------------------------------------------------------
+function ITAM.versionConfirm(question)
+	local picked = ITAM.bar.pick({
+		label = "New version",
+		help = ITAM.bar.escape(question),
+		options = {
+			{ name = "Cancel", description = "Do nothing", orderId = 0 },
+			{ name = "New version", description = "Archive this version and start the next", orderId = 1, newVersion = true },
+		},
+	})
+	return picked ~= nil and picked.newVersion == true
+end
+
+-----------------------------------------------------------------------
+-- Command "ITAM: New Version"
+--
+-- Saves the editor, asks "Archive version n as A and start version n+1?"
+-- and runs the step on the current page. Meant to be run before editing
+-- the decision.
+-----------------------------------------------------------------------
+command.define {
+	name = "ITAM: New Version",
+	run = function()
+		local page = openPage()
+		if not page then return end
+		pcall(editor.save)
+		local text = readText(page)
+		if text == nil then return end
+		local fm = parseFrontmatter(text)
+		local refusal = versionRefusal(page, fm)
+		if refusal then
+			pcall(editor.flashNotification, "ITAM: " .. refusal, "error")
+			return
+		end
+		local n = versionOf(fm)
+		if not ITAM.versionConfirm("Archive version " .. n .. " as " .. archiveName(page, n) .. " and start version " .. (n + 1) .. "?") then
+			return
+		end
+		local archive, err = ITAM.newVersion(page)
+		if archive then
+			pcall(editor.flashNotification, "ITAM: version " .. n .. " is archived as " .. archive, "info")
+		else
+			pcall(editor.flashNotification, "ITAM: " .. tostring(err), "error")
+		end
+	end,
+}
+
+-----------------------------------------------------------------------
 -- ITAM.io
 --
 -- The page helpers of the engine, for bar.lua: read (the open page from
