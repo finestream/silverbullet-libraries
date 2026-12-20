@@ -161,6 +161,118 @@ eq(ITAM.sealState("Decision/Approved/Alpha"), "sealed", "accepted page sealed")
 eq(ITAM.unfinishedJournal(), nil, "no journal left")
 '
 
+case_ "withdraw: owner and decider may, others are hidden and refused; votes cleared, version and id kept" '
+clean("Wd")
+local P = "Decision/Drafts/Wd"
+put(P, draftText("@" .. ME .. ", @bob"))
+local ok, why = run(P, "submit")
+check(ok, "submit: " .. tostring(why))
+ok, why = run(P, "approve")
+check(ok, "one vote: " .. tostring(why))
+eq(votes(P), 1, "one vote cast")
+local id = fmOf(P).id
+-- someone else: hidden, refused with the reason
+local stranger = { name = "stranger" }
+local hidden = false
+for _, e in ipairs(ITAM.available(P, { me = stranger })) do
+	if e.name == "withdraw" then hidden = e.hidden end
+end
+check(hidden, "withdraw is hidden from someone else")
+ok, why = run(P, "withdraw", stranger)
+check(not ok and why ~= nil, "refused for someone else: " .. tostring(why))
+eq(fmOf(P).status, "proposed", "still proposed")
+-- a decider
+ok, why = run(P, "withdraw", BOB)
+check(ok, "withdraw by a decider: " .. tostring(why))
+eq(fmOf(P).status, "draft", "status draft")
+eq(fmOf(P).approvals, nil, "approvals gone")
+eq(fmOf(P).version, 1, "version unchanged")
+eq(fmOf(P).id, id, "id unchanged")
+eq(ITAM.sealState(P), "unsealed", "unsealed")
+-- the owner
+ok, why = run(P, "submit")
+check(ok, "submit again: " .. tostring(why))
+eq(fmOf(P).id, id, "submit keeps the id")
+ok, why = run(P, "approve")
+check(ok, "vote again: " .. tostring(why))
+ok, why = run(P, "withdraw")
+check(ok, "withdraw by the owner: " .. tostring(why))
+eq(fmOf(P).status, "draft", "draft after the owner withdrew")
+eq(fmOf(P).approvals, nil, "approvals gone (owner)")
+eq(fmOf(P).version, 1, "version unchanged (owner)")
+eq(fmOf(P).id, id, "id unchanged (owner)")
+eq(ITAM.sealState(P), "unsealed", "unsealed (owner)")
+clean("Wd")
+'
+
+case_ "withdraw: the typo in deciders is corrected and the decision is accepted" '
+clean("Wt")
+local P = "Decision/Drafts/Wt"
+put(P, draftText("@nobody"))
+local ok, why = run(P, "submit")
+check(ok, "submit: " .. tostring(why))
+local id = fmOf(P).id
+eq(fmOf(P).status, "proposed", "proposed")
+ok, why = run(P, "withdraw")
+check(ok, "withdraw: " .. tostring(why))
+put(P, ITAM.setFrontmatter(get(P), { deciders = "@bob" }))
+ok, why = run(P, "submit")
+check(ok, "submit again: " .. tostring(why))
+eq(fmOf(P).id, id, "the id is kept")
+ok, why = run(P, "approve", BOB)
+check(ok, "approve: " .. tostring(why))
+eq(fmOf("Decision/Approved/Wt").status, "accepted", "accepted")
+clean("Wt")
+'
+
+case_ "withdraw: the confirmation, Cancel writes nothing" '
+ITAM.bar.quiet = true
+local confirm0 = ITAM.bar.confirm
+clean("Wc")
+local P = "Decision/Drafts/Wc"
+put(P, draftText())
+local ok, why = run(P, "submit")
+check(ok, "submit: " .. tostring(why))
+local question
+for _, e in ipairs(ITAM.available(P)) do
+	if e.name == "withdraw" then question = e.question end
+end
+eq(question, "Withdraw this decision from the vote? It goes back to draft; the votes so far are cleared.", "the question")
+local asked = 0
+ITAM.bar.confirm = function(q) asked = asked + 1 return false end
+local before = get(P)
+ok = ITAM.bar.invoke(P, "withdraw")
+ITAM.bar.confirm = confirm0
+check(not ok, "Cancel refuses")
+eq(asked, 1, "asked once")
+eq(get(P), before, "nothing written")
+eq(fmOf(P).status, "proposed", "still proposed")
+clean("Wc")
+'
+
+case_ "draft-making only from a state in force; withdraw is not one" '
+clean("Wf")
+local P = "Decision/Drafts/Wf"
+put(P, draftText())
+local ok, why = run(P, "submit")
+check(ok, "submit: " .. tostring(why))
+eq(ITAM.bar.draftMaking(get(P)), nil, "none for a proposed page")
+local plan = ITAM.versionPlan(P, get(P), get(P) .. "More.\n")
+check(plan ~= nil and plan.refuse ~= nil and string.find(plan.refuse, "proposed", 1, true), "versionPlan refuses: " .. tostring(plan and plan.refuse))
+local accepted = ITAM.setFrontmatter(get(P), { status = "accepted" })
+local t = ITAM.bar.draftMaking(accepted)
+eq(t and t.name, "modify", "modify for an accepted page")
+clean("Wf")
+-- a workflow without an inForce state has no draft-making transition and says so
+local wf = { states = { a = {}, b = { sealed = true } }, transitions = { { name = "go", from = "a", to = "b" }, { name = "back", from = "b", to = "a" } } }
+local res = ITAM.useWorkflow(wf)
+check(#res.errors == 0, "valid: " .. table.concat(res.errors, "|"))
+local told = false
+for _, line in ipairs(res.info) do if string.find(line, "inForce", 1, true) then told = true end end
+check(told, "checkWorkflow reports it: " .. table.concat(res.info, "|"))
+eq(ITAM.bar.draftMaking("---\ntags: dr\nstatus: b\n---\nx\n"), nil, "no draft-making transition")
+'
+
 case_ "default workflow: modify, supersede, request changes, reject, retire" '
 clean("Alpha")
 local deciders = "@" .. ME .. ", @bob"
@@ -892,7 +1004,7 @@ eq(e and e.offer and e.offer.name, "Open X", "the custom offer")
 eq(e and e.offer and e.offer.page, "X", "the custom offer page")
 -- typing runs the button code: the draft-making transition is blocked by a custom offer, typing opens the offer
 local offering = function(ctx) return false, "Do X first.", { offer = { name = "Open X", page = "X" } } end
-local ofwf = { states = { a = { sealed = true }, b = {} }, transitions = {
+local ofwf = { states = { a = { sealed = true, inForce = true }, b = {} }, transitions = {
 	{ name = "change", from = "a", to = "b", when = { offering } },
 	{ name = "change2", from = "a", to = "b", when = { offering } },
 } }
@@ -1346,6 +1458,7 @@ has("proposed --> [*] : (auto 1) Rejected, first version [anyVote(reject), noPag
 has("proposed --> rejected : (auto 2) Rejected [anyVote(reject)]")
 has("proposed --> draft : (auto 3) Changes requested [anyVote(changes)]")
 has("proposed --> accepted : (auto 4) Accepted [quorum(approve, deciders)]")
+has("proposed --> draft : Withdraw [isOwnerOr(deciders)]")
 has("accepted --> draft : Modify [isOwnerOr(deciders), noOpenDraft]")
 has("accepted --> deprecated : Retire [isOwnerOr(deciders), noOpenDraft]")
 has("note right of superseded : reached by archiveCurrent(Decision/Archive/, superseded) in accept")
@@ -1613,7 +1726,7 @@ eq(errors({ states = st, transitions = { { name = "t", label = "X", from = "a", 
 -- the default workflow has its labels
 ITAM.useWorkflow(ITAM.workflows.default)
 local expected = { submit = "Submit", approve = "Approve", requestChanges = "Request changes", reject = "Reject", modify = "Modify",
-	retire = "Retire", rejectedFirst = "Rejected, first version", rejected = "Rejected", toDraft = "Changes requested", accept = "Accepted" }
+	retire = "Retire", rejectedFirst = "Rejected, first version", rejected = "Rejected", toDraft = "Changes requested", accept = "Accepted", withdraw = "Withdraw" }
 for _, t in ipairs(ITAM.workflow().transitions) do eq(t.label, expected[t.name], "the label of " .. t.name) end
 '
 
