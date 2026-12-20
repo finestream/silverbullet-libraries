@@ -323,8 +323,8 @@ title `<label> "<page>"?` of the confirmation and its option (with `⚠ ` when
 destructive), the title `<label> is not possible yet`, the notifications and the
 arrows of `drLifecycle`. An empty or non-string label, or two names with the same
 label, refuses the workflow. The default workflow's labels: submit *Submit*,
-approve *Approve*, requestChanges *Request changes*, reject *Reject*, modify
-*Modify*, retire *Retire*, rejectedFirst *Rejected, first version*, rejected
+approve *Approve*, requestChanges *Request changes*, reject *Reject*, withdraw
+*Withdraw*, modify *Modify*, retire *Retire*, rejectedFirst *Rejected, first version*, rejected
 *Rejected*, toDraft *Changes requested*, accept *Accepted*. Texts written in the
 code (**Cancel**, `Run <transition>`, `✓ sealed`, the reasons of the built-in
 conditions) are not configurable.
@@ -401,6 +401,10 @@ config.setLuaValue("itam.dr.workflow", function()
               when = { cond.quorum("approve") },
               actions = { act.archiveCurrent("Decision/Archive/", "superseded"), act.moveTo("Decision/Approved/"),
                 act.resolve("informed"), act.inform("informed") } },
+            { name = "withdraw", label = "Withdraw", from = "proposed", to = "draft",
+              when = { cond.isOwnerOr("deciders") },
+              confirm = "Withdraw this decision from the vote? It goes back to draft; the votes so far are cleared.",
+              actions = { act.clearVotes } },
             { name = "modify", label = "Modify", from = "accepted", to = "draft",
               when = { cond.isOwnerOr("deciders"), cond.noOpenDraft },
               confirm = function(ctx)
@@ -583,7 +587,10 @@ deletes it when no decision is in force), a request for changes archives this
 version and starts the next draft (`version` + 1), and when every decider has
 approved the page in force is archived as `superseded`, the page moves to
 `Decision/Approved/` as `accepted` and `recipients` become the `informed`
-people, who **Acknowledge**. A decision in force is never edited: **modify**
+people, who **Acknowledge**. A proposed decision nobody can vote on (a typo in
+`deciders`, a decider who left) is freed by **withdraw**, which the owner or a
+decider may use: it goes back to `draft` with the votes cleared (`version` and
+`id` stay); correct the page and submit again. A decision in force is never edited: **modify**
 copies it to a new draft, **retire** moves it to `Decision/Archive/` as `<name> v<version>` (`moveTo(folder, true)`, the
 naming of every archive copy). The first
 change to a sealed page asks what to do (see the bar above); the detection page
@@ -718,8 +725,11 @@ use.
 
 With `dr.workflow` set and in use, applying a text to a decision does what typing
 on the sealed page does: it runs the page's draft-making transition (the first
-manual transition from its state whose target state is not sealed; *Modify* in
-the default workflow) and carries the change into the new draft. Nothing here
+manual transition from its state whose target state is not sealed, and only from
+a state with `inForce`; *Modify* in the default workflow, and none for a
+`proposed` page, so a decision in the vote is never withdrawn by a proposal; a
+workflow without any `inForce` state has no such transition, which
+`ITAM.checkWorkflow` reports as information) and carries the change into the new draft. Nothing here
 names a state, a transition, a folder or a role: all of it comes from the
 workflow and the configuration.
 
@@ -2662,6 +2672,13 @@ function ITAM.checkWorkflow(wf)
 			table.insert(unreachable, name)
 		end
 	end
+	local anyInForce = false
+	for _, name in ipairs(names) do
+		if wf.states[name].inForce then anyInForce = true end
+	end
+	if not anyInForce then
+		table.insert(info, "No state has inForce: no transition makes a draft from a page, so a sealed page cannot be changed")
+	end
 	local autos = {}
 	for i, t in ipairs(transitions) do
 		if not reached[t.from] then
@@ -3247,6 +3264,16 @@ function ITAM.actions.vote(kind)
 		})
 		ctx.setFrontmatter(ctx.page, { approvals = votes })
 	end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.actions.clearVotes
+--
+-- Removes `approvals` from the page (a decision withdrawn from the
+-- vote); version and id stay as they are
+-----------------------------------------------------------------------
+function ITAM.actions.clearVotes(ctx)
+	ctx.setFrontmatter(ctx.page, {}, { "approvals" })
 end
 
 -----------------------------------------------------------------------
@@ -3947,6 +3974,7 @@ describeAction("archiveSelf", function(folder, status) return { folder = folder,
 describeAction("archiveCurrent", function(folder, status) return { folder = folder, reaches = status } end)
 describeAction("moveTo", function(folder) return { folder = folder, label = labelOf("moveTo", folder) } end)
 describeAction("copyToDraft", function(folder) return { folder = folder } end)
+table.insert(ITAM.actionInfo, { ITAM.actions.clearVotes, { kind = "clearVotes", label = "clearVotes" } })
 describeAction("inform", function(role) return { role = role or "informed", label = labelOf("inform", role or "informed") } end)
 
 -----------------------------------------------------------------------
@@ -4432,6 +4460,10 @@ ITAM.workflows.default = {
 			when = { cond.quorum("approve") },
 			actions = { act.archiveCurrent("Decision/Archive/", "superseded"), act.moveTo("Decision/Approved/"),
 				act.resolve("informed"), act.inform("informed") } },
+		{ name = "withdraw", label = "Withdraw", from = "proposed", to = "draft",
+			when = { cond.isOwnerOr("deciders") },
+			confirm = "Withdraw this decision from the vote? It goes back to draft; the votes so far are cleared.",
+			actions = { act.clearVotes } },
 		{ name = "modify", label = "Modify", from = "accepted", to = "draft",
 			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft },
 			confirm = function(ctx)
@@ -5827,7 +5859,9 @@ end
 --
 -- The draft-making transition of a page: the first manual transition
 -- from the state of `text`, in the order of the workflow, whose target
--- state is not sealed (modify, in the default workflow).
+-- state is not sealed (modify, in the default workflow), and only when
+-- that state has `inForce`: a state still in the vote (proposed) has
+-- none, so withdrawing from it is never done by typing.
 --
 -- Returns: the transition, or nil
 -----------------------------------------------------------------------
@@ -5835,6 +5869,7 @@ function ITAM.bar.draftMaking(text)
 	local workflow = ITAM.workflow()
 	if not workflow then return nil end
 	local state = ITAM.io.frontmatter(text).status
+	if not (workflow.states[state] and workflow.states[state].inForce) then return nil end
 	for _, transition in ipairs(workflow.transitions) do
 		if not transition.auto and transition.from == state and transition.to ~= nil
 			and not ITAM.io.state(transition.to).sealed then
