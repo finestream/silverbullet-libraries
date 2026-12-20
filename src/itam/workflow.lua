@@ -781,6 +781,13 @@ function ITAM.checkWorkflow(wf)
 			table.insert(unreachable, name)
 		end
 	end
+	local anyInForce = false
+	for _, name in ipairs(names) do
+		if wf.states[name].inForce then anyInForce = true end
+	end
+	if not anyInForce then
+		table.insert(info, "No state has inForce: no transition makes a draft from a page, so a sealed page cannot be changed")
+	end
 	local autos = {}
 	for i, t in ipairs(transitions) do
 		if not reached[t.from] then
@@ -1366,6 +1373,16 @@ function ITAM.actions.vote(kind)
 		})
 		ctx.setFrontmatter(ctx.page, { approvals = votes })
 	end
+end
+
+-----------------------------------------------------------------------
+-- ITAM.actions.clearVotes
+--
+-- Removes `approvals` from the page (a decision withdrawn from the
+-- vote); version and id stay as they are
+-----------------------------------------------------------------------
+function ITAM.actions.clearVotes(ctx)
+	ctx.setFrontmatter(ctx.page, {}, { "approvals" })
 end
 
 -----------------------------------------------------------------------
@@ -2066,6 +2083,7 @@ describeAction("archiveSelf", function(folder, status) return { folder = folder,
 describeAction("archiveCurrent", function(folder, status) return { folder = folder, reaches = status } end)
 describeAction("moveTo", function(folder) return { folder = folder, label = labelOf("moveTo", folder) } end)
 describeAction("copyToDraft", function(folder) return { folder = folder } end)
+table.insert(ITAM.actionInfo, { ITAM.actions.clearVotes, { kind = "clearVotes", label = "clearVotes" } })
 describeAction("inform", function(role) return { role = role or "informed", label = labelOf("inform", role or "informed") } end)
 
 -----------------------------------------------------------------------
@@ -2551,6 +2569,10 @@ ITAM.workflows.default = {
 			when = { cond.quorum("approve") },
 			actions = { act.archiveCurrent("Decision/Archive/", "superseded"), act.moveTo("Decision/Approved/"),
 				act.resolve("informed"), act.inform("informed") } },
+		{ name = "withdraw", label = "Withdraw", from = "proposed", to = "draft",
+			when = { cond.isOwnerOr("deciders") },
+			confirm = "Withdraw this decision from the vote? It goes back to draft; the votes so far are cleared.",
+			actions = { act.clearVotes } },
 		{ name = "modify", label = "Modify", from = "accepted", to = "draft",
 			when = { cond.isOwnerOr("deciders"), cond.noOpenDraft },
 			confirm = function(ctx)
