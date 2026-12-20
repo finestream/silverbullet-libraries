@@ -1726,7 +1726,7 @@ eq(errors({ states = st, transitions = { { name = "t", label = "X", from = "a", 
 -- the default workflow has its labels
 ITAM.useWorkflow(ITAM.workflows.default)
 local expected = { submit = "Submit", approve = "Approve", requestChanges = "Request changes", reject = "Reject", modify = "Modify",
-	retire = "Retire", rejectedFirst = "Rejected, first version", rejected = "Rejected", toDraft = "Changes requested", accept = "Accepted" }
+	retire = "Retire", rejectedFirst = "Rejected, first version", rejected = "Rejected", toDraft = "Changes requested", accept = "Accepted", withdraw = "Withdraw" }
 for _, t in ipairs(ITAM.workflow().transitions) do eq(t.label, expected[t.name], "the label of " .. t.name) end
 '
 
