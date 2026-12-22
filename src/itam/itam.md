@@ -225,6 +225,13 @@ and every page that enters a state with `sealed` is sealed in the page named by
 `dr.seals` (default `Library/Finestream/ITAM Seals`). The default workflow keeps
 a decision in `Decision/Drafts/`, `Decision/Approved/` and `Decision/Archive/`.
 
+**Every open client must reload after the workflow is set or changed**
+(*System: Reload*, then *Space: Reindex*): a tab that still has the old
+configuration does not know the workflow. Such a client does not write into a
+sealed decision: the seals page is part of the space, so a page with a seal
+entry is refused by `ITAM.versionPlan` and `ITAM.newVersion` with a reason that
+says to reload, and the review of a change proposal shows that reason.
+
 - Transitions are a list; the first automatic one (`auto = true`) whose
   conditions (`when`, `ITAM.cond.*`) hold fires. An automatic transition may not
   enter a state twice in a run; a manual vote may have `to = from`.

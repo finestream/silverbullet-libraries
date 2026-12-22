@@ -2233,6 +2233,21 @@ local function isEarlierVersion(page, link)
 end
 
 -----------------------------------------------------------------------
+-- ITAM.unloadedRefusal(page)
+--
+-- Called when this client has no workflow configured: the reason when
+-- the page has an entry on the seals page (which every client reads,
+-- whatever its configuration), so that another client has put a
+-- workflow in use that this one has not loaded; nil otherwise
+--
+-- Returns: reason or nil
+-----------------------------------------------------------------------
+function ITAM.unloadedRefusal(page)
+	if ITAM.sealOf(page) == nil then return nil end
+	return page .. " is sealed, but this client has no decision workflow loaded (dr.workflow): run System: Reload and Space: Reindex, then try again"
+end
+
+-----------------------------------------------------------------------
 -- versionRefusal(page, text)
 --
 -- Why a page gets no new version, nil when it may: not a decision, an
@@ -2242,7 +2257,7 @@ local function versionRefusal(page, fm)
 	if not ITAM.hasTag(fm, "dr") then return page .. " is not a decision (tag dr)" end
 	if ITAM.isArchived(page, fm) then return page .. " is an archived version: archived versions are not edited" end
 	if ITAM.config().dr.workflow ~= nil then return "versions are made by the workflow (dr.workflow is set)" end
-	return nil
+	return ITAM.unloadedRefusal(page)
 end
 
 -----------------------------------------------------------------------
@@ -2373,6 +2388,8 @@ function ITAM.versionPlan(page, oldText, newText, opts)
 	if ITAM.isArchived(page, oldFm) then
 		return { refuse = page .. " is an archived version: archived versions are not edited" }
 	end
+	local unloaded = ITAM.unloadedRefusal(page)
+	if unloaded then return { refuse = unloaded } end
 	local from = versionOf(oldFm)
 	local to = newFm.version
 	if to == nil then
