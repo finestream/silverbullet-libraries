@@ -330,14 +330,26 @@ local function openPage()
 	return nil
 end
 
+-- pages this library has deleted, with the time: a space may go on
+-- returning a deleted page for a short time, so for ITAM.goneFor seconds
+-- the page is gone, until something writes it again
+local removed = {}
+ITAM.goneFor = 20
+
 -----------------------------------------------------------------------
 -- readText(name)
 --
--- The text of a page, nil when it does not exist
+-- The text of a page, nil when it does not exist (or was deleted by this
+-- library a moment ago and not written since)
 -----------------------------------------------------------------------
 local function readText(name)
 	if name == nil then return nil end
 	if openPage() == name then return editor.getText() end
+	local at = removed[name]
+	if at then
+		if os.time() - at < ITAM.goneFor then return nil end
+		removed[name] = nil
+	end
 	-- not space.pageExists: it lags behind a delete followed by a write
 	local ok, text = pcall(space.readPage, name)
 	if ok and type(text) == "string" then return text end
@@ -352,6 +364,7 @@ end
 -- space.writePage for the others
 -----------------------------------------------------------------------
 local function writeText(name, text)
+	removed[name] = nil
 	if openPage() == name then
 		local old = editor.getText()
 		local p = 0
@@ -371,10 +384,14 @@ end
 -----------------------------------------------------------------------
 -- removePage(name)
 --
--- Deletes a page that exists
+-- Deletes a page that exists. With `strict` a delete that fails is an
+-- error naming the page (the rewind of a run is not strict).
 -----------------------------------------------------------------------
-local function removePage(name)
-	if readText(name) ~= nil then pcall(space.deletePage, name) end
+local function removePage(name, strict)
+	if readText(name) == nil then return end
+	local ok, err = pcall(space.deletePage, name)
+	if not ok and strict then error("cannot delete " .. name .. ": " .. tostring(err), 0) end
+	if ok then removed[name] = os.time() end
 end
 
 -----------------------------------------------------------------------
@@ -1637,7 +1654,7 @@ local function makeCtx(run, transition)
 		journalPage(run, name)
 		-- the editor must not hold the page when it goes: its autosave would write it back
 		if openPage() == name and ITAM.leave then pcall(ITAM.leave, name, ctx.leaveTo) end
-		removePage(name)
+		removePage(name, true)
 		if readSeals().pages[name] then setSeal(run, name, nil) end
 	end
 	function ctx.seal(name)

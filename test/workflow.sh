@@ -273,6 +273,57 @@ check(told, "checkWorkflow reports it: " .. table.concat(res.info, "|"))
 eq(ITAM.bar.draftMaking("---\ntags: dr\nstatus: b\n---\nx\n"), nil, "no draft-making transition")
 '
 
+case_ "default workflow: a space that reads a deleted page for a while still accepts version 2 and modifies at once" '
+clean("Lag")
+local realRead, realWrite, realDelete = space.readPage, space.writePage, space.deletePage
+local stale = {}
+space.deletePage = function(name)
+	local ok, text = pcall(realRead, name)
+	realDelete(name)
+	if ok and type(text) == "string" then stale[name] = text end
+end
+space.readPage = function(name)
+	if stale[name] then return stale[name] end
+	return realRead(name)
+end
+space.writePage = function(name, text) stale[name] = nil return realWrite(name, text) end
+local function accept()
+	local ok, why = run("Decision/Drafts/Lag", "submit")
+	check(ok, "submit: " .. tostring(why))
+	ok, why = run("Decision/Drafts/Lag", "approve")
+	check(ok, "approve: " .. tostring(why))
+end
+local ok, err = pcall(function()
+	put("Decision/Drafts/Lag", draftText("@" .. ME))
+	accept()
+	eq(fmOf("Decision/Approved/Lag").status, "accepted", "version 1 accepted")
+	-- Modify right after the acceptance, the old draft still readable
+	local ok2, why = run("Decision/Approved/Lag", "modify")
+	check(ok2, "modify at once: " .. tostring(why))
+	eq(fmOf("Decision/Drafts/Lag").version, 2, "draft of version 2")
+	accept()
+	eq(fmOf("Decision/Approved/Lag").version, 2, "version 2 in force")
+	eq(fmOf("Decision/Archive/Lag v1").status, "superseded", "version 1 archived")
+end)
+space.readPage, space.writePage, space.deletePage = realRead, realWrite, realDelete
+check(ok, "no error: " .. tostring(err))
+clean("Lag")
+'
+
+case_ "default workflow: a delete that does not work fails the run at the delete and names the page" '
+clean("NoDel")
+put("Decision/Drafts/NoDel", draftText("@" .. ME))
+local ok2, why2 = run("Decision/Drafts/NoDel", "submit")
+check(ok2, "submit: " .. tostring(why2))
+local realDelete = space.deletePage
+space.deletePage = function(name) error("disk says no") end
+local ok3, why3 = run("Decision/Drafts/NoDel", "approve")
+space.deletePage = realDelete
+check(not ok3 and string.find(tostring(why3), "cannot delete", 1, true) and string.find(tostring(why3), "Decision/", 1, true), "refused with the page named: " .. tostring(why3))
+eq(fmOf("Decision/Drafts/NoDel").status, "proposed", "the run rewound")
+clean("NoDel")
+'
+
 case_ "default workflow: modify, supersede, request changes, reject, retire" '
 clean("Alpha")
 local deciders = "@" .. ME .. ", @bob"
