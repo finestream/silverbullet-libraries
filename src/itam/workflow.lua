@@ -342,14 +342,16 @@ local function readText(name)
 	if name == nil then return nil end
 	if openPage() == name then return editor.getText() end
 	-- a page this library has just deleted is gone, even when the space still returns it for a moment
-	if gone[name] then
-		if os.time() - gone[name] <= GONE_SECONDS then return nil end
-		gone[name] = nil
-	end
 	-- not space.pageExists: it lags behind a delete followed by a write
 	local ok, text = pcall(space.readPage, name)
-	if ok and type(text) == "string" then return text end
-	return nil
+	if not (ok and type(text) == "string") then return nil end
+	local g = gone[name]
+	if g then
+		-- only the text the page had when it was deleted is a leftover: a page written since (by anyone) is real
+		if text == g.text and os.time() - g.time <= GONE_SECONDS then return nil end
+		gone[name] = nil
+	end
+	return text
 end
 
 -----------------------------------------------------------------------
@@ -385,10 +387,11 @@ end
 -- the space may still return the page after the delete.
 -----------------------------------------------------------------------
 local function removePage(name)
-	if readText(name) == nil then return end
+	local text = readText(name)
+	if text == nil then return end
 	local ok, err = pcall(space.deletePage, name)
 	if not ok then error("cannot delete " .. name .. ": " .. tostring(err)) end
-	gone[name] = os.time()
+	gone[name] = { time = os.time(), text = text }
 end
 
 -----------------------------------------------------------------------
