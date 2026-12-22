@@ -67,14 +67,16 @@ end
 -- names) replaces the pages tagged `dr`.
 --
 -- Returns: { changed, unsealed, votes, status, orphans, journal,
---   errors, info }: `changed` and `unsealed` are lists of { page, state }
+--   errors, info, leftover }: `changed` and `unsealed` are lists of { page, state }
 --   (a sealed state whose text differs from its seal, or without one),
 --   `votes` of { page, by, vote, version } (votes that do not count for
 --   the version and text of the page), `status` of { page, status }
 --   (not a state of the workflow), `orphans` of page names (seals whose
 --   page is gone), `journal` { run, entries } of an unfinished run or
 --   nil, `errors` and `info` the check of the configuration. Without a
---   workflow in use only errors and info are filled.
+--   workflow in use only errors and info are filled, and `leftover` (a
+--   list of page names: every entry of the seals page, pages that exist
+--   included).
 -----------------------------------------------------------------------
 function ITAM.drReport(opts)
 	local report = { changed = {}, unsealed = {}, votes = {}, status = {}, orphans = {}, journal = nil,
@@ -165,6 +167,27 @@ function ITAM.drRemoveSeal(name)
 	data.pages, data.acks = ITAM.io.without(data.pages, name), ITAM.io.without(data.acks, name)
 	ITAM.io.writeSeals(data)
 	return true
+end
+
+-----------------------------------------------------------------------
+-- ITAM.drRemoveSealAsking(name)
+--
+-- What the button Remove of *Seals left without a workflow* calls: for a
+-- page that exists it asks first (ITAM.bar.confirm, a picker whose Enter
+-- cancels), naming the page and what is lost; Cancel changes nothing. An
+-- entry whose page is gone is removed without a question. ITAM.drRemoveSeal
+-- itself never asks.
+--
+-- Returns: true, or false and the reason ("cancelled" when not confirmed)
+-----------------------------------------------------------------------
+function ITAM.drRemoveSealAsking(name)
+	if ITAM.io.read(name) ~= nil then
+		local question = "Remove the seal and the acknowledgements of " .. name .. "? The page is no longer "
+			.. "protected: if other clients use a workflow, it stops being protected for them too."
+		local asked, yes = pcall(ITAM.bar.confirm, question, "Remove seal", name, true)
+		if not asked or not yes then return false, "cancelled" end
+	end
+	return ITAM.drRemoveSeal(name)
 end
 
 -----------------------------------------------------------------------
@@ -443,7 +466,10 @@ end
 -- The detection page: every section is always shown, an empty one says
 -- *none*. Seal all (after one confirmation naming the pages), Remove
 -- (the seal of a page that is gone) and Rewind (an unfinished run) are
--- the only buttons; undoing an accidental change is SilverBullet's
+-- the buttons, and without a workflow in use Remove in *Seals left
+-- without a workflow* (ITAM.drRemoveSealAsking: it asks first for a page
+-- that exists, through ITAM.bar.confirm, and not for one that is gone);
+-- undoing an accidental change is SilverBullet's
 -- Revision: Page History.
 -----------------------------------------------------------------------
 function ITAM.views.drChanged()
@@ -454,7 +480,8 @@ function ITAM.views.drChanged()
 		local left = {}
 		for _, name in ipairs(report.leftover or {}) do
 			table.insert(left, row(name, nil, { label = "Remove", run = function()
-				local ok, why = ITAM.drRemoveSeal(name)
+				local ok, why = ITAM.drRemoveSealAsking(name)
+				if why == "cancelled" then return end
 				doneOr(ok, "ITAM: seal of " .. name .. " removed", why)
 			end }))
 		end

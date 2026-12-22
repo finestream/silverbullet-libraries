@@ -754,6 +754,41 @@ guarded(function()
 		end
 		local left = ITAM.drReport().leftover or {}
 		check(#left >= 1 and table.concat(left, "|"):find(D, 1, true) ~= nil, "the detection page lists the entry")
+		-- the button asks for a page that exists: Cancel changes nothing, the confirmation removes
+		local confirm0 = ITAM.bar.confirm
+		local asked, question, answer = 0, nil, false
+		ITAM.bar.confirm = function(q) asked = asked + 1 question = q return answer end
+		local cok, cwhy = ITAM.drRemoveSealAsking(D)
+		ITAM.bar.confirm = confirm0
+		eq(asked, 1, "Remove asks for a page that exists")
+		check(has(tostring(question), D) and has(tostring(question), "acknowledgements")
+			and has(tostring(question), "other clients"), "the question names the page and what is lost")
+		check(not cok and cwhy == "cancelled", "Cancel does not remove")
+		check(ITAM.sealOf(D) ~= nil, "Cancel leaves the entry")
+		answer, asked = true, 0
+		ITAM.bar.confirm = function(q) asked = asked + 1 return answer end
+		cok, cwhy = ITAM.drRemoveSealAsking(D)
+		ITAM.bar.confirm = confirm0
+		eq(asked, 1, "asked once more")
+		check(cok, "the confirmation removes: " .. tostring(cwhy))
+		eq(ITAM.sealOf(D), nil, "the entry is gone after the confirmation")
+		-- an entry whose page is gone is removed without a question
+		local G = T .. "SealedGone"
+		local gdata = ITAM.io.readSeals()
+		gdata.pages[G] = { sha256 = "x" }
+		ITAM.io.writeSeals(gdata)
+		eq(read(G), nil, "the page does not exist")
+		asked = 0
+		ITAM.bar.confirm = function() asked = asked + 1 return false end
+		cok, cwhy = ITAM.drRemoveSealAsking(G)
+		ITAM.bar.confirm = confirm0
+		eq(asked, 0, "no question for a page that is gone")
+		check(cok, "removed: " .. tostring(cwhy))
+		eq(ITAM.sealOf(G), nil, "its entry is gone")
+		-- put the entry back for the plain function, which never asks
+		local back = ITAM.io.readSeals()
+		back.pages[D] = { sha256 = "x" }
+		ITAM.io.writeSeals(back)
 		local removed, rwhy = ITAM.drRemoveSeal(D)
 		check(removed, "Remove releases a page that exists: " .. tostring(rwhy))
 		eq(ITAM.sealOf(D), nil, "the entry is gone")
