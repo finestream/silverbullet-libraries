@@ -243,6 +243,13 @@ and every page that enters a state with `sealed` is sealed in the page named by
 `dr.seals` (default `Library/Finestream/ITAM Seals`). The default workflow keeps
 a decision in `Decision/Drafts/`, `Decision/Approved/` and `Decision/Archive/`.
 
+**Every open client must reload after the workflow is set or changed**
+(*System: Reload*, then *Space: Reindex*): a tab that still has the old
+configuration does not know the workflow. Such a client does not write into a
+sealed decision: the seals page is part of the space, so a page with a seal
+entry is refused by `ITAM.versionPlan` and `ITAM.newVersion` with a reason that
+says to reload, and the review of a change proposal shows that reason.
+
 - Transitions are a list; the first automatic one (`auto = true`) whose
   conditions (`when`, `ITAM.cond.*`) hold fires. An automatic transition may not
   enter a state twice in a run; a manual vote may have `to = from`.
@@ -2226,13 +2233,27 @@ end
 --
 -- The text of a page, nil when it does not exist
 -----------------------------------------------------------------------
+-- A delete made in the browser reaches the server with a delay, and until
+-- then the page can still be read. removePage waits for the delete to be
+-- synchronized; this memory is the net for a client where that cannot be
+-- done (no sync) or did not help.
+local GONE_SECONDS = 20
+local gone = {}
+
 local function readText(name)
 	if name == nil then return nil end
 	if openPage() == name then return editor.getText() end
+	-- a page this library has just deleted is gone, even when the space still returns it for a moment
 	-- not space.pageExists: it lags behind a delete followed by a write
 	local ok, text = pcall(space.readPage, name)
-	if ok and type(text) == "string" then return text end
-	return nil
+	if not (ok and type(text) == "string") then return nil end
+	local g = gone[name]
+	if g then
+		-- only the text the page had when it was deleted is a leftover: a page written since (by anyone) is real
+		if text == g.text and os.time() - g.time <= GONE_SECONDS then return nil end
+		gone[name] = nil
+	end
+	return text
 end
 
 -----------------------------------------------------------------------
@@ -2243,6 +2264,7 @@ end
 -- space.writePage for the others
 -----------------------------------------------------------------------
 local function writeText(name, text)
+	gone[name] = nil
 	if openPage() == name then
 		local old = editor.getText()
 		local p = 0
@@ -2262,10 +2284,19 @@ end
 -----------------------------------------------------------------------
 -- removePage(name)
 --
--- Deletes a page that exists
+-- Deletes a page that exists. A delete that fails is an error naming the
+-- page. The delete is then synchronized (sync.performFileSync waits until
+-- the server has it): without that the space goes on returning the page
+-- for up to a minute. The name is also remembered as gone for a few
+-- seconds (readText), for a client without sync.
 -----------------------------------------------------------------------
 local function removePage(name)
-	if readText(name) ~= nil then pcall(space.deletePage, name) end
+	local text = readText(name)
+	if text == nil then return end
+	local ok, err = pcall(space.deletePage, name)
+	if not ok then error("cannot delete " .. name .. ": " .. tostring(err)) end
+	if sync and sync.performFileSync then pcall(sync.performFileSync, name .. ".md") end
+	gone[name] = { time = os.time(), text = text }
 end
 
 -----------------------------------------------------------------------
@@ -2486,7 +2517,7 @@ function ITAM.rewind()
 	for i = #entries, 1, -1 do
 		local entry = entries[i]
 		if entry.kind == "page" then
-			if entry.existed then writeText(entry.name, entry.old) else removePage(entry.name) end
+			if entry.existed then writeText(entry.name, entry.old) else pcall(removePage, entry.name) end
 		else
 			table.insert(seals, entry)
 		end
@@ -4124,6 +4155,21 @@ local function isEarlierVersion(page, link)
 end
 
 -----------------------------------------------------------------------
+-- ITAM.unloadedRefusal(page)
+--
+-- Called when this client has no workflow configured: the reason when
+-- the page has an entry on the seals page (which every client reads,
+-- whatever its configuration), so that another client has put a
+-- workflow in use that this one has not loaded; nil otherwise
+--
+-- Returns: reason or nil
+-----------------------------------------------------------------------
+function ITAM.unloadedRefusal(page)
+	if ITAM.sealOf(page) == nil then return nil end
+	return page .. " is sealed, but this client has no decision workflow loaded (dr.workflow): run System: Reload and Space: Reindex, then try again"
+end
+
+-----------------------------------------------------------------------
 -- versionRefusal(page, text)
 --
 -- Why a page gets no new version, nil when it may: not a decision, an
@@ -4133,7 +4179,7 @@ local function versionRefusal(page, fm)
 	if not ITAM.hasTag(fm, "dr") then return page .. " is not a decision (tag dr)" end
 	if ITAM.isArchived(page, fm) then return page .. " is an archived version: archived versions are not edited" end
 	if ITAM.config().dr.workflow ~= nil then return "versions are made by the workflow (dr.workflow is set)" end
-	return nil
+	return ITAM.unloadedRefusal(page)
 end
 
 -----------------------------------------------------------------------
@@ -4264,6 +4310,8 @@ function ITAM.versionPlan(page, oldText, newText, opts)
 	if ITAM.isArchived(page, oldFm) then
 		return { refuse = page .. " is an archived version: archived versions are not edited" }
 	end
+	local unloaded = ITAM.unloadedRefusal(page)
+	if unloaded then return { refuse = unloaded } end
 	local from = versionOf(oldFm)
 	local to = newFm.version
 	if to == nil then
