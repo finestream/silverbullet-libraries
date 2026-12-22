@@ -51,6 +51,52 @@ function ITAM.drNextId()
 end
 
 -----------------------------------------------------------------------
+-- ITAM.drDraftFolder()
+--
+-- The folder where the workflow keeps drafts: the folder of the
+-- `copyToDraft` action of the draft-making transition (the first manual
+-- transition from a state with `inForce` to a state that is not sealed).
+--
+-- Returns: the folder with its trailing slash, nil without a workflow or
+-- when that transition names none
+-----------------------------------------------------------------------
+function ITAM.drDraftFolder()
+	local workflow = ITAM.workflow()
+	if not workflow then return nil end
+	for _, transition in ipairs(workflow.transitions) do
+		local from, to = workflow.states[transition.from], workflow.states[transition.to]
+		if not transition.auto and from and from.inForce and to and not to.sealed then
+			for _, action in ipairs(transition.actions or {}) do
+				local info = ITAM.infoOfAction(action)
+				if info and info.kind == "copyToDraft" and info.folder then return info.folder end
+			end
+		end
+	end
+	return nil
+end
+
+-----------------------------------------------------------------------
+-- ITAM.drSuggestedName()
+--
+-- The name the template New Decision suggests: the drafts folder of the
+-- workflow, else `<pagePrefix>Decision/`
+-----------------------------------------------------------------------
+function ITAM.drSuggestedName()
+	return ITAM.drDraftFolder() or (ITAM.pagePrefix() .. "Decision/")
+end
+
+-----------------------------------------------------------------------
+-- ITAM.drIdLine()
+--
+-- The `id` line of the template New Decision: with a workflow a draft
+-- has none (Submit assigns it), so the line is empty
+-----------------------------------------------------------------------
+function ITAM.drIdLine()
+	if ITAM.workflow() then return "" end
+	return "id: " .. tostring(ITAM.drNextId()) .. "  # the next free number"
+end
+
+-----------------------------------------------------------------------
 -- Tag dr
 --
 -- The configured lifecycle and areas become enums and the configured

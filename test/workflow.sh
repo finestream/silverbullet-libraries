@@ -433,6 +433,22 @@ clean("Delta")
 ITAM.useWorkflow(ITAM.workflows.default)
 '
 
+case_ "New Decision: suggested name and id line" '
+local plain = ITAM.pagePrefix() .. "Decision/"
+ITAM.useWorkflow(nil)
+eq(ITAM.drSuggestedName(), plain, "without a workflow")
+eq(string.sub(ITAM.drIdLine(), 1, 4 + #tostring(ITAM.drNextId())), "id: " .. tostring(ITAM.drNextId()), "id line without a workflow")
+ITAM.useWorkflow(ITAM.workflows.default)
+eq(ITAM.drSuggestedName(), "Decision/Drafts/", "shipped workflow")
+eq(ITAM.drIdLine(), "", "no id with a workflow")
+local res = ITAM.useWorkflow({ states = { a = {}, b = { sealed = true, inForce = true } }, transitions = {
+	{ name = "edit", from = "b", to = "a", actions = { ITAM.actions.copyToDraft("Mine/Work/") } } } })
+eq(#res.errors, 0, "custom workflow is valid: " .. table.concat(res.errors, ","))
+eq(ITAM.drSuggestedName(), "Mine/Work/", "workflow with other folders")
+eq(ITAM.drIdLine(), "", "no id with a custom workflow")
+ITAM.useWorkflow(ITAM.workflows.default)
+'
+
 case_ "built-in actions on their own" '
 local function single(action, text, name)
 	ITAM.useWorkflow({ states = { a = {}, b = { sealed = true } }, transitions = { { name = "go", from = "a", to = "b", actions = { action } } } })

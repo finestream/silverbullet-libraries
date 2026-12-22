@@ -68,7 +68,10 @@ shown. The library writes nothing but the pages you create from its templates.
   a *no backup* policy says that nothing protects it.
 * Record decisions with `ITAM: New Decision`, which fills in `id` with the
   highest `id` of the decisions plus one (`ITAM.drNextId()`); set `dr.nextId` to
-  keep a number from being reused after its record is deleted. An index page with
+  keep a number from being reused after its record is deleted. With a decision
+  workflow (`dr.workflow`) the suggested name is the workflow's drafts folder
+  (`ITAM.drDraftFolder()`, from its `copyToDraft` action) and the page has no `id`:
+  *Submit* assigns it. An index page with
   `${ITAM.views.decisions { statuses = { "accepted", "provisional" } }}`,
   `${ITAM.views.drDueForReview()}` and `${ITAM.views.drProvisional()}` shows where they
   stand.
