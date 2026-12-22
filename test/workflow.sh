@@ -2010,6 +2010,23 @@ wipe(U)
 cleanAll()
 '
 
+case_ "new version, client without the workflow: a page with a seal is refused" "$VER"'
+cleanAll()
+sealedDoc(A, 2, "accepted")
+local text = get(A)
+local before = snap(A)
+local c0 = ITAM.config
+ITAM.config = function() local cfg = c0() cfg.dr.workflow = nil return cfg end
+local p = ITAM.versionPlan(A, text, changed(text))
+local name, err = ITAM.newVersion(A, { text = changed(text) })
+ITAM.config = c0
+check(p ~= nil and p.refuse ~= nil and has(p.refuse, "Reload"), "versionPlan refuses, naming the reload: " .. tostring(p and p.refuse))
+eq(name, nil, "newVersion refuses")
+check(has(err, "Reload"), "newVersion names the reload: " .. tostring(err))
+eq(snap(A), before, "nothing written")
+cleanAll()
+'
+
 case_ "new version, workflow: the version, status and approvals of the proposed text" "$VER"'
 cleanAll()
 sealedDoc(A, 2, "accepted")
