@@ -54,8 +54,12 @@ end
 -- ITAM.drDraftFolder()
 --
 -- The folder where the workflow keeps drafts: the folder of the
--- `copyToDraft` action of the draft-making transition (the first manual
--- transition from a state with `inForce` to a state that is not sealed).
+-- `copyToDraft` action of the draft-making transition
+-- (ITAM.draftMakingFrom, the same one a change to a sealed page runs).
+-- Of several states with `inForce`, the one whose draft-making
+-- transition comes first in the workflow decides. A draft-making
+-- transition without `copyToDraft` names no folder: the result is nil,
+-- never the folder of another transition.
 --
 -- Returns: the folder with its trailing slash, nil without a workflow or
 -- when that transition names none
@@ -63,13 +67,13 @@ end
 function ITAM.drDraftFolder()
 	local workflow = ITAM.workflow()
 	if not workflow then return nil end
-	for _, transition in ipairs(workflow.transitions) do
-		local from, to = workflow.states[transition.from], workflow.states[transition.to]
-		if not transition.auto and from and from.inForce and to and not to.sealed then
-			for _, action in ipairs(transition.actions or {}) do
+	for _, candidate in ipairs(workflow.transitions) do
+		if candidate.from ~= nil and ITAM.draftMakingFrom(candidate.from) == candidate then
+			for _, action in ipairs(candidate.actions or {}) do
 				local info = ITAM.infoOfAction(action)
-				if info and info.kind == "copyToDraft" and info.folder then return info.folder end
+				if info and info.kind == "copyToDraft" then return info.folder end
 			end
+			return nil
 		end
 	end
 	return nil
@@ -86,13 +90,32 @@ function ITAM.drSuggestedName()
 end
 
 -----------------------------------------------------------------------
+-- ITAM.drAssignsId()
+--
+-- Whether the workflow hands out the `id` itself: one of its transitions
+-- runs ITAM.actions.assignId (submit, in the default workflow)
+-----------------------------------------------------------------------
+function ITAM.drAssignsId()
+	local workflow = ITAM.workflow()
+	if not workflow then return false end
+	for _, transition in ipairs(workflow.transitions) do
+		for _, action in ipairs(transition.actions or {}) do
+			if action == ITAM.actions.assignId then return true end
+		end
+	end
+	return false
+end
+
+-----------------------------------------------------------------------
 -- ITAM.drIdLine()
 --
--- The `id` line of the template New Decision: with a workflow a draft
--- has none (Submit assigns it), so the line is empty
+-- The `id` line of the template New Decision. A workflow that assigns
+-- the id (ITAM.drAssignsId) starts a draft without one, so the line is
+-- empty; without a workflow, and with one that has no `assignId`, the
+-- line carries the next free number, or the page would never get one.
 -----------------------------------------------------------------------
 function ITAM.drIdLine()
-	if ITAM.workflow() then return "" end
+	if ITAM.drAssignsId() then return "" end
 	return "id: " .. tostring(ITAM.drNextId()) .. "  # the next free number"
 end
 

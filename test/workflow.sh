@@ -465,17 +465,46 @@ ITAM.useWorkflow(ITAM.workflows.default)
 
 case_ "New Decision: suggested name and id line" '
 local plain = ITAM.pagePrefix() .. "Decision/"
+local function idLine() return "id: " .. tostring(ITAM.drNextId()) .. "  # the next free number" end
+local function use(wf)
+	local res = ITAM.useWorkflow(wf)
+	eq(#res.errors, 0, "workflow is valid: " .. table.concat(res.errors, ","))
+end
 ITAM.useWorkflow(nil)
 eq(ITAM.drSuggestedName(), plain, "without a workflow")
-eq(string.sub(ITAM.drIdLine(), 1, 4 + #tostring(ITAM.drNextId())), "id: " .. tostring(ITAM.drNextId()), "id line without a workflow")
+eq(ITAM.drIdLine(), idLine(), "id line without a workflow")
 ITAM.useWorkflow(ITAM.workflows.default)
 eq(ITAM.drSuggestedName(), "Decision/Drafts/", "shipped workflow")
-eq(ITAM.drIdLine(), "", "no id with a workflow")
-local res = ITAM.useWorkflow({ states = { a = {}, b = { sealed = true, inForce = true } }, transitions = {
+eq(ITAM.drAssignsId(), true, "the shipped workflow assigns the id")
+eq(ITAM.drIdLine(), "", "no id with the shipped workflow")
+-- other folders, and a transition that assigns the id
+use({ states = { a = {}, b = { sealed = true, inForce = true } }, transitions = {
+	{ name = "go", from = "a", to = "b", actions = { ITAM.actions.assignId } },
 	{ name = "edit", from = "b", to = "a", actions = { ITAM.actions.copyToDraft("Mine/Work/") } } } })
-eq(#res.errors, 0, "custom workflow is valid: " .. table.concat(res.errors, ","))
 eq(ITAM.drSuggestedName(), "Mine/Work/", "workflow with other folders")
-eq(ITAM.drIdLine(), "", "no id with a custom workflow")
+eq(ITAM.drIdLine(), "", "no id when the workflow assigns it")
+-- no transition assigns the id: the template keeps the line
+use({ states = { a = {}, b = { sealed = true, inForce = true } }, transitions = {
+	{ name = "edit", from = "b", to = "a", actions = { ITAM.actions.copyToDraft("Mine/Work/") } } } })
+eq(ITAM.drSuggestedName(), "Mine/Work/", "other folders, no assignId")
+eq(ITAM.drAssignsId(), false, "this workflow assigns no id")
+eq(ITAM.drIdLine(), idLine(), "id line with a workflow that has no assignId")
+-- the draft-making transition has no copyToDraft: not the folder of a later one
+use({ states = { a = {}, b = { sealed = true, inForce = true } }, transitions = {
+	{ name = "reopen", from = "b", to = "a" },
+	{ name = "edit", from = "b", to = "a", actions = { ITAM.actions.copyToDraft("Mine/Work/") } } } })
+eq(ITAM.draftMakingFrom("b").name, "reopen", "the first manual transition is the draft-making one")
+eq(ITAM.drDraftFolder(), nil, "no folder from a later transition")
+eq(ITAM.drSuggestedName(), plain, "the plain name when the draft-making transition names no folder")
+-- several states in force: each has its own draft-making transition, the first in the workflow decides
+use({ states = { a = {}, b = { sealed = true, inForce = true }, c = { sealed = true, inForce = true } }, transitions = {
+	{ name = "editC", from = "c", to = "a" },
+	{ name = "laterC", from = "c", to = "a", actions = { ITAM.actions.copyToDraft("Other/C/") } },
+	{ name = "editB", from = "b", to = "a", actions = { ITAM.actions.copyToDraft("Mine/Work/") } } } })
+eq(ITAM.draftMakingFrom("c").name, "editC", "draft-making transition of c")
+eq(ITAM.draftMakingFrom("b").name, "editB", "draft-making transition of b")
+eq(ITAM.draftMakingFrom("a"), nil, "none from a state that is not in force")
+eq(ITAM.drDraftFolder(), nil, "the first draft-making transition decides, and it names no folder")
 ITAM.useWorkflow(ITAM.workflows.default)
 '
 
