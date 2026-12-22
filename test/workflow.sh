@@ -162,6 +162,36 @@ eq(ITAM.sealState("Decision/Approved/Alpha"), "sealed", "accepted page sealed")
 eq(ITAM.unfinishedJournal(), nil, "no journal left")
 '
 
+case_ "accept: links to the draft point to the page in force" '
+clean("Lk")
+wipe("LinkerA")
+wipe("LinkerB")
+put("LinkerA", "# Index\n\nSee [[Decision/Drafts/Lk]], [[Decision/Drafts/Lk|the draft]] and [[Decision/Drafts/Lk#Title]]. Not [[Decision/Drafts/Lkx]].\n")
+put("LinkerB", "---\nrelated: \"[[Decision/Drafts/Lk]]\"\n---\nNothing\n")
+put("Decision/Drafts/Lk", draftText())
+local ok, why = run("Decision/Drafts/Lk", "submit")
+check(ok, "submit: " .. tostring(why))
+eq(get("LinkerA"):find("Decision/Drafts/Lk]]", 1, true) ~= nil, true, "unchanged while it is under vote")
+ok, why = run("Decision/Drafts/Lk", "approve")
+check(ok, "approve: " .. tostring(why))
+eq(get("Decision/Drafts/Lk"), nil, "the draft is gone")
+eq(get("LinkerA"), "# Index\n\nSee [[Decision/Approved/Lk]], [[Decision/Approved/Lk|the draft]] and [[Decision/Approved/Lk#Title]]. Not [[Decision/Drafts/Lkx]].\n", "links in the text")
+check(string.find(get("LinkerB"), "[[Decision/Approved/Lk]]", 1, true) and not string.find(get("LinkerB"), "Drafts", 1, true), "links in the frontmatter")
+-- a new version: the links to the page in force stay, the links to the new draft move with its acceptance
+put("LinkerA", "See [[Decision/Approved/Lk]]\n")
+ok, why = run("Decision/Approved/Lk", "modify")
+check(ok, "modify: " .. tostring(why))
+put("LinkerA", "See [[Decision/Approved/Lk]] and [[Decision/Drafts/Lk]]\n")
+ok, why = run("Decision/Drafts/Lk", "submit")
+check(ok, "submit v2: " .. tostring(why))
+ok, why = run("Decision/Drafts/Lk", "approve")
+check(ok, "approve v2: " .. tostring(why))
+eq(get("LinkerA"), "See [[Decision/Approved/Lk]] and [[Decision/Approved/Lk]]\n", "version 2")
+wipe("LinkerA")
+wipe("LinkerB")
+clean("Lk")
+'
+
 case_ "withdraw: owner and decider may, others are hidden and refused; votes cleared, version and id kept" '
 clean("Wd")
 local P = "Decision/Drafts/Wd"
