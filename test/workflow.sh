@@ -1618,12 +1618,17 @@ clean("SealM")
 
 case_ "a space whose readPage lags behind deletePage: version 2 is accepted, Modify works right after an acceptance" '
 clean("LagM")
-local realRead, realDelete = space.readPage, space.deletePage
+local realRead, realDelete, realWrite = space.readPage, space.deletePage, space.writePage
 local stale = {}
 space.deletePage = function(name)
 	local ok, text = pcall(realRead, name)
 	if ok and type(text) == "string" then stale[name] = text end
 	return realDelete(name)
+end
+-- the lag ends with the next write of the page
+space.writePage = function(name, text)
+	stale[name] = nil
+	return realWrite(name, text)
 end
 space.readPage = function(name)
 	if stale[name] then return stale[name] end
@@ -1647,7 +1652,7 @@ local ok, why = pcall(function()
 	check(realRead("Decision/Archive/LagM v1") ~= nil, "the archive copy of version 1 exists")
 	eq(fmOf("Decision/Approved/LagM").version, 2, "version 2 is in force")
 end)
-space.readPage, space.deletePage = realRead, realDelete
+space.readPage, space.deletePage, space.writePage = realRead, realDelete, realWrite
 check(ok, "the case ran: " .. tostring(why))
 clean("LagM")
 '
