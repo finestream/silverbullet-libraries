@@ -543,7 +543,11 @@ Version* and the Proposals library refuse with a message that names both causes:
 for the second one run *System: Reload* and *Space: Reindex*; for a workflow that
 was removed on purpose, the page is released with **Remove** in the section
 *Seals left without a workflow* of the detection page (`ITAM.drRemoveSeal(name)`),
-which deletes the entry and the acknowledgements of that page. After that the
+which deletes the entry and the acknowledgements of that page. For a page that
+exists, **Remove** asks first (a picker whose Enter cancels; Cancel changes
+nothing): the seal and the acknowledgements are lost, and if other clients use a
+workflow the page stops being protected for them too. An entry whose page is gone
+is removed without a question. After that the
 page gets its new versions like any decision without a workflow.
 
 #### the diagram
