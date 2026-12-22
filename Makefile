@@ -8,6 +8,9 @@ export
 .DEFAULT_GOAL := help
 
 SB_IMAGE ?= ghcr.io/silverbulletmd/silverbullet:latest
+# The version the automated tests run against (make test-workflow): the only
+# place it is written; the checks and the Action read it from here.
+SB_TEST_IMAGE ?= ghcr.io/silverbulletmd/silverbullet:3.0.1
 SB_CONTAINER ?= silverbullet-test
 SB_HOST_PORT ?= 3000
 KB_BASE_URL ?= https://kanboard.mydomain.com
@@ -134,7 +137,7 @@ test: all testspace
 # decision lifecycle, which creates and deletes pages) against its Runtime API.
 test-workflow: all
 	@$(MAKE) --no-print-directory testspace ITAM_DR_WORKFLOW=default
-	@test/serve.sh "$(SB_IMAGE)" "$(SB_CONTAINER)" "$(SB_HOST_PORT)" "$(CURDIR)/$(TEST_TEST_DIR)" > test/serve.log
+	@test/serve.sh "$(SB_TEST_IMAGE)" "$(SB_CONTAINER)" "$(SB_HOST_PORT)" "$(CURDIR)/$(TEST_TEST_DIR)" > test/serve.log
 	@cat test/serve.log
 	@bash test/utilities.sh "http://localhost:$(SB_HOST_PORT)/test" "$$(sed -n 's/^API token: //p' test/serve.log)"
 	@bash test/imagegallery.sh "http://localhost:$(SB_HOST_PORT)/test" "$$(sed -n 's/^API token: //p' test/serve.log)"
@@ -380,6 +383,7 @@ help:
 	@printf "  UT_CONFLICT_MARKERS\tUtilities: true reads page texts for conflict markers\n"
 	@printf "  OPEN_COMMAND\tCommand to open the default browser (default: open)\n"
 	@printf "  SB_IMAGE\tDocker image to run for SilverBullet\n"
+	@printf "  SB_TEST_IMAGE\tDocker image the automated tests run against (test-workflow)\n"
 	@printf "  SB_CONTAINER\tName for the SilverBullet Docker container\n"
 
 ###############################################################################
