@@ -345,14 +345,19 @@ ITAM.goneFor = 20
 local function readText(name)
 	if name == nil then return nil end
 	if openPage() == name then return editor.getText() end
-	local at = removed[name]
-	if at then
-		if os.time() - at < ITAM.goneFor then return nil end
+	local gone = removed[name]
+	if gone and os.time() - gone.at >= ITAM.goneFor then
 		removed[name] = nil
+		gone = nil
 	end
 	-- not space.pageExists: it lags behind a delete followed by a write
 	local ok, text = pcall(space.readPage, name)
-	if ok and type(text) == "string" then return text end
+	if ok and type(text) == "string" then
+		-- the deleted text again is the lag; another text was written since
+		if gone and text == gone.text then return nil end
+		removed[name] = nil
+		return text
+	end
 	return nil
 end
 
@@ -388,10 +393,11 @@ end
 -- error naming the page (the rewind of a run is not strict).
 -----------------------------------------------------------------------
 local function removePage(name, strict)
-	if readText(name) == nil then return end
+	local text = readText(name)
+	if text == nil then return end
 	local ok, err = pcall(space.deletePage, name)
 	if not ok and strict then error("cannot delete " .. name .. ": " .. tostring(err), 0) end
-	if ok then removed[name] = os.time() end
+	if ok then removed[name] = { at = os.time(), text = text } end
 end
 
 -----------------------------------------------------------------------
