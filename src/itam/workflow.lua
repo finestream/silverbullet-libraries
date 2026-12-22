@@ -335,13 +335,23 @@ end
 --
 -- The text of a page, nil when it does not exist
 -----------------------------------------------------------------------
+local GONE_SECONDS = 20
+local gone = {}
+
 local function readText(name)
 	if name == nil then return nil end
 	if openPage() == name then return editor.getText() end
+	-- a page this library has just deleted is gone, even when the space still returns it for a moment
 	-- not space.pageExists: it lags behind a delete followed by a write
 	local ok, text = pcall(space.readPage, name)
-	if ok and type(text) == "string" then return text end
-	return nil
+	if not (ok and type(text) == "string") then return nil end
+	local g = gone[name]
+	if g then
+		-- only the text the page had when it was deleted is a leftover: a page written since (by anyone) is real
+		if text == g.text and os.time() - g.time <= GONE_SECONDS then return nil end
+		gone[name] = nil
+	end
+	return text
 end
 
 -----------------------------------------------------------------------
@@ -352,6 +362,7 @@ end
 -- space.writePage for the others
 -----------------------------------------------------------------------
 local function writeText(name, text)
+	gone[name] = nil
 	if openPage() == name then
 		local old = editor.getText()
 		local p = 0
@@ -371,10 +382,16 @@ end
 -----------------------------------------------------------------------
 -- removePage(name)
 --
--- Deletes a page that exists
+-- Deletes a page that exists. A delete that fails is an error naming the
+-- page. The name is remembered as gone for a few seconds (readText), as
+-- the space may still return the page after the delete.
 -----------------------------------------------------------------------
 local function removePage(name)
-	if readText(name) ~= nil then pcall(space.deletePage, name) end
+	local text = readText(name)
+	if text == nil then return end
+	local ok, err = pcall(space.deletePage, name)
+	if not ok then error("cannot delete " .. name .. ": " .. tostring(err)) end
+	gone[name] = { time = os.time(), text = text }
 end
 
 -----------------------------------------------------------------------
@@ -595,7 +612,7 @@ function ITAM.rewind()
 	for i = #entries, 1, -1 do
 		local entry = entries[i]
 		if entry.kind == "page" then
-			if entry.existed then writeText(entry.name, entry.old) else removePage(entry.name) end
+			if entry.existed then writeText(entry.name, entry.old) else pcall(removePage, entry.name) end
 		else
 			table.insert(seals, entry)
 		end

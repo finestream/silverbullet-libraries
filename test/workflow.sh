@@ -32,7 +32,8 @@ ME = identity.own().name
 BOB = { name = "bob" }
 -- readPage and not pageExists: that lags behind a delete followed by a write
 local function get(name) local ok, text = pcall(space.readPage, name) if ok and type(text) == "string" then return text end return nil end
-local function put(name, text) space.writePage(name, text) end
+-- through ITAM.io.write: a page the library deleted a moment ago, written again with the same text, is a new page
+local function put(name, text) ITAM.io.write(name, text) end
 local function fmOf(name)
 	local text = get(name)
 	if not text then return nil end
@@ -1613,6 +1614,61 @@ eq(#report.votes, 1, "votes of a proposed page are")
 wipe("Decision/Approved/SealOld")
 ITAM.drRemoveSeal("Decision/Approved/SealOld")
 clean("SealM")
+'
+
+case_ "a space whose readPage lags behind deletePage: version 2 is accepted, Modify works right after an acceptance" '
+clean("LagM")
+local realRead, realDelete, realWrite = space.readPage, space.deletePage, space.writePage
+local stale = {}
+space.deletePage = function(name)
+	local ok, text = pcall(realRead, name)
+	if ok and type(text) == "string" then stale[name] = text end
+	return realDelete(name)
+end
+-- the lag ends with the next write of the page
+space.writePage = function(name, text)
+	stale[name] = nil
+	return realWrite(name, text)
+end
+space.readPage = function(name)
+	if stale[name] then return stale[name] end
+	return realRead(name)
+end
+local ok, why = pcall(function()
+	put("Decision/Drafts/LagM", draftText())
+	local ok1, why1 = run("Decision/Drafts/LagM", "submit")
+	check(ok1, "submit: " .. tostring(why1))
+	ok1, why1 = run("Decision/Drafts/LagM", "approve")
+	check(ok1, "accept version 1: " .. tostring(why1))
+	-- Modify right after the acceptance: the old draft is still readable
+	ok1, why1 = run("Decision/Approved/LagM", "modify")
+	check(ok1, "modify right after the acceptance: " .. tostring(why1))
+	stale["Decision/Drafts/LagM"] = nil
+	for name in pairs(stale) do stale[name] = nil end
+	ok1, why1 = run("Decision/Drafts/LagM", "submit")
+	check(ok1, "submit version 2: " .. tostring(why1))
+	ok1, why1 = run("Decision/Drafts/LagM", "approve")
+	check(ok1, "accept version 2 with a lagging readPage: " .. tostring(why1))
+	check(realRead("Decision/Archive/LagM v1") ~= nil, "the archive copy of version 1 exists")
+	eq(fmOf("Decision/Approved/LagM").version, 2, "version 2 is in force")
+end)
+space.readPage, space.deletePage, space.writePage = realRead, realDelete, realWrite
+check(ok, "the case ran: " .. tostring(why))
+clean("LagM")
+'
+
+case_ "a delete that fails is an error naming the page" '
+clean("LagF")
+put("Decision/Drafts/LagF", draftText())
+local realDelete = space.deletePage
+local ok1, why1 = run("Decision/Drafts/LagF", "submit")
+check(ok1, "submit: " .. tostring(why1))
+space.deletePage = function() error("refused by the space") end
+local ok2, why2 = run("Decision/Drafts/LagF", "approve")
+space.deletePage = realDelete
+check(not ok2, "the run fails")
+check(why2 and string.find(why2, "cannot delete Decision/Drafts/LagF", 1, true), "the reason names the page: " .. tostring(why2))
+clean("LagF")
 '
 
 case_ "a run that deletes the open page sends the editor away first; the diagram uses mermaid when there is one" '
