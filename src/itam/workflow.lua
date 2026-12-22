@@ -2261,14 +2261,19 @@ end
 --
 -- Called when this client has no workflow configured: the reason when
 -- the page has an entry on the seals page (which every client reads,
--- whatever its configuration), so that another client has put a
--- workflow in use that this one has not loaded; nil otherwise
+-- whatever its configuration). Two causes cannot be told apart: another
+-- client has put a workflow in use that this one has not loaded, or the
+-- workflow was removed on purpose. The reason names both and a way out
+-- for each; nil when the page has no entry
 --
 -- Returns: reason or nil
 -----------------------------------------------------------------------
 function ITAM.unloadedRefusal(page)
 	if ITAM.sealOf(page) == nil then return nil end
-	return page .. " is sealed, but this client has no decision workflow loaded (dr.workflow): run System: Reload and Space: Reindex, then try again"
+	return page .. " is sealed, but this client has no decision workflow in use (dr.workflow). "
+		.. "If other clients use a workflow that this one has not loaded: run System: Reload and Space: Reindex, then try again. "
+		.. "If the workflow was removed on purpose: remove the entry of " .. page
+		.. " with Remove on the detection page (ITAM.views.drChanged), then try again"
 end
 
 -----------------------------------------------------------------------

@@ -522,7 +522,9 @@ always, an empty one saying *none*:
   page's now (a vote counts only for the version and text it was cast on);
 - **Status that is not a state** of the workflow;
 - **Seals of pages that no longer exist**, with **Remove** (the seal and the
-  acknowledgements of that page);
+  acknowledgements of that page); without a workflow in use the section is
+  **Seals left without a workflow**, which lists every entry, pages that exist
+  included;
 - **Unfinished run**, with **Rewind**: a run died after its first write, and the
   journal in the seals page is replayed backwards;
 - **Configuration check**: what `ITAM.checkWorkflow` found. A refused workflow is
@@ -530,7 +532,19 @@ always, an empty one saying *none*:
   nobody can run, and automatic transitions from the same state with their order.
 
 The data behind it is `ITAM.drReport()`. Without a workflow in use the page says
-so and shows only the check.
+so and shows the check and the seals left behind (below).
+
+**Removing a workflow.** The seals page outlives the workflow: every decision
+that was once sealed keeps its entry. A client without a workflow in use
+(`dr.workflow` removed on purpose, or refused) does not change a page that has
+an entry, whatever the change, because it cannot tell that case from another
+client having put a workflow in use that this one has not loaded yet. *ITAM: New
+Version* and the Proposals library refuse with a message that names both causes:
+for the second one run *System: Reload* and *Space: Reindex*; for a workflow that
+was removed on purpose, the page is released with **Remove** in the section
+*Seals left without a workflow* of the detection page (`ITAM.drRemoveSeal(name)`),
+which deletes the entry and the acknowledgements of that page. After that the
+page gets its new versions like any decision without a workflow.
 
 #### the diagram
 
