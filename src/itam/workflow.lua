@@ -335,7 +335,9 @@ end
 --
 -- The text of a page, nil when it does not exist
 -----------------------------------------------------------------------
-local GONE_SECONDS = 20
+-- A delete made in the browser reaches the server with a delay: a deleted
+-- (or renamed) page was seen to stay readable for about a minute. Twice that.
+local GONE_SECONDS = 120
 local gone = {}
 
 local function readText(name)
