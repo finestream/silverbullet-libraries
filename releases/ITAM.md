@@ -540,7 +540,9 @@ always, an empty one saying *none*:
   page's now (a vote counts only for the version and text it was cast on);
 - **Status that is not a state** of the workflow;
 - **Seals of pages that no longer exist**, with **Remove** (the seal and the
-  acknowledgements of that page);
+  acknowledgements of that page); without a workflow in use the section is
+  **Seals left without a workflow**, which lists every entry, pages that exist
+  included;
 - **Unfinished run**, with **Rewind**: a run died after its first write, and the
   journal in the seals page is replayed backwards;
 - **Configuration check**: what `ITAM.checkWorkflow` found. A refused workflow is
@@ -548,7 +550,19 @@ always, an empty one saying *none*:
   nobody can run, and automatic transitions from the same state with their order.
 
 The data behind it is `ITAM.drReport()`. Without a workflow in use the page says
-so and shows only the check.
+so and shows the check and the seals left behind (below).
+
+**Removing a workflow.** The seals page outlives the workflow: every decision
+that was once sealed keeps its entry. A client without a workflow in use
+(`dr.workflow` removed on purpose, or refused) does not change a page that has
+an entry, whatever the change, because it cannot tell that case from another
+client having put a workflow in use that this one has not loaded yet. *ITAM: New
+Version* and the Proposals library refuse with a message that names both causes:
+for the second one run *System: Reload* and *Space: Reindex*; for a workflow that
+was removed on purpose, the page is released with **Remove** in the section
+*Seals left without a workflow* of the detection page (`ITAM.drRemoveSeal(name)`),
+which deletes the entry and the acknowledgements of that page. After that the
+page gets its new versions like any decision without a workflow.
 
 #### the diagram
 
@@ -4159,14 +4173,19 @@ end
 --
 -- Called when this client has no workflow configured: the reason when
 -- the page has an entry on the seals page (which every client reads,
--- whatever its configuration), so that another client has put a
--- workflow in use that this one has not loaded; nil otherwise
+-- whatever its configuration). Two causes cannot be told apart: another
+-- client has put a workflow in use that this one has not loaded, or the
+-- workflow was removed on purpose. The reason names both and a way out
+-- for each; nil when the page has no entry
 --
 -- Returns: reason or nil
 -----------------------------------------------------------------------
 function ITAM.unloadedRefusal(page)
 	if ITAM.sealOf(page) == nil then return nil end
-	return page .. " is sealed, but this client has no decision workflow loaded (dr.workflow): run System: Reload and Space: Reindex, then try again"
+	return page .. " is sealed, but this client has no decision workflow in use (dr.workflow). "
+		.. "If other clients use a workflow that this one has not loaded: run System: Reload and Space: Reindex, then try again. "
+		.. "If the workflow was removed on purpose: remove the entry of " .. page
+		.. " with Remove on the detection page (ITAM.views.drChanged), then try again"
 end
 
 -----------------------------------------------------------------------
@@ -6115,7 +6134,11 @@ function ITAM.drReport(opts)
 	for _, line in ipairs(check.errors or {}) do table.insert(report.errors, line) end
 	for _, line in ipairs(check.info or {}) do table.insert(report.info, line) end
 	local workflow = ITAM.workflow()
-	if not workflow then return report end
+	if not workflow then
+		-- seals left behind by a workflow that is not in use: Remove releases them
+		report.leftover = ITAM.io.sortedKeys(ITAM.io.readSeals().pages)
+		return report
+	end
 	local seals = ITAM.io.readSeals()
 	for _, name in ipairs(drNames(opts)) do
 		local text = ITAM.io.read(name)
@@ -6179,12 +6202,14 @@ end
 -- ITAM.drRemoveSeal(name)
 --
 -- Removes the seal (and the acknowledgements) of a page that does not
--- exist any more; a page that exists keeps its seal
+-- exist any more; with a workflow in use a page that exists keeps its
+-- seal. Without a workflow (removed on purpose) the seals are left over
+-- and this releases a page that exists too
 --
 -- Returns: true, or false and the reason
 -----------------------------------------------------------------------
 function ITAM.drRemoveSeal(name)
-	if ITAM.io.read(name) ~= nil then return false, name .. " exists" end
+	if ITAM.io.read(name) ~= nil and ITAM.workflow() then return false, name .. " exists" end
 	local data = ITAM.io.readSeals()
 	if data.pages[name] == nil then return false, name .. " has no seal" end
 	-- rebuilt without the key: assigning nil to a parsed table may leave it
@@ -6477,6 +6502,14 @@ function ITAM.views.drChanged()
 	local root = node("div", { class = "itam-changed" })
 	if not ITAM.workflow() then
 		root.appendChild(row(nil, "No workflow is in use (dr.workflow under the itam key)."))
+		local left = {}
+		for _, name in ipairs(report.leftover or {}) do
+			table.insert(left, row(name, nil, { label = "Remove", run = function()
+				local ok, why = ITAM.drRemoveSeal(name)
+				doneOr(ok, "ITAM: seal of " .. name .. " removed", why)
+			end }))
+		end
+		root.appendChild(block("Seals left without a workflow (a client without one does not change these pages)", left))
 	end
 
 	local changed = {}
