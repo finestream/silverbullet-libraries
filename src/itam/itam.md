@@ -392,7 +392,7 @@ config.setLuaValue("itam.dr.workflow", function()
             { name = "accept", label = "Accepted", from = "proposed", to = "accepted", auto = true,
               when = { cond.quorum("approve") },
               actions = { act.archiveCurrent("Decision/Archive/", "superseded"), act.moveTo("Decision/Approved/"),
-                act.resolve("informed"), act.inform("informed") } },
+                act.relinkDraft, act.resolve("informed"), act.inform("informed") } },
             { name = "withdraw", label = "Withdraw", from = "proposed", to = "draft",
               when = { cond.isOwnerOr("deciders") },
               confirm = "Withdraw this decision from the vote? It goes back to draft; the votes so far are cleared.",
@@ -605,6 +605,17 @@ copies it to a new draft, **retire** moves it to `Decision/Archive/` as `<name> 
 naming of every archive copy). The first
 change to a sealed page asks what to do (see the bar above); the detection page
 shows what changed anyway.
+
+**Links.** Two transitions rewrite links when a page moves. **accept** (`relinkDraft`)
+rewrites every link to the draft's name, in any page's text or frontmatter
+(`[[Decision/Drafts/X]]`; an alias, header or position is kept), so that it
+points to `Decision/Approved/X`; links to the page in force already point to
+that name and stay. **retire** (`relink`) rewrites the `dependsOn`, `related` and
+`supersedes` of the other decisions to the archive copy, and nothing else. A
+sealed page changed this way is sealed again. **toDraft** and **rejected** rewrite
+nothing: the archive copy of the page under vote has its own versioned name, and
+the old name is taken by the next draft (toDraft, so the links follow the
+decision) or is free (rejected). No other transition moves a page.
 
 Copy this onto the decisions index page (`dr.tagPage`), so that people and agents
 read it:

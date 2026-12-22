@@ -1594,6 +1594,55 @@ function ITAM.actions.relink(ctx)
 end
 
 -----------------------------------------------------------------------
+-- ITAM.relinkText(text, from, to)
+--
+-- Rewrites the wiki links to the page `from` in `text` so that they
+-- point to `to`; an alias, a header (#) or a position (@) after the name
+-- is kept.
+--
+-- Returns: the new text, and whether anything changed
+-----------------------------------------------------------------------
+function ITAM.relinkText(text, from, to)
+	local hit = false
+	local out = string.gsub(text, "%[%[([^%]]-)%]%]", function(inner)
+		local target, rest = string.match(inner, "^([^|#@]*)(.*)$")
+		if target ~= from then return nil end
+		hit = true
+		return "[[" .. to .. rest .. "]]"
+	end)
+	return out, hit
+end
+
+-----------------------------------------------------------------------
+-- ITAM.actions.relinkDraft
+--
+-- After a move (accept): every page that links the old name, in its
+-- text or its frontmatter, now links the new one; the other decisions'
+-- sealed pages that are changed this way are sealed again. Read from
+-- the space, not from the index, which lags behind a write. Links to the
+-- page in force are not touched: it keeps its name.
+-----------------------------------------------------------------------
+function ITAM.actions.relinkDraft(ctx)
+	if not ctx.moved then return end
+	local from, to = ctx.moved.from, ctx.moved.to
+	local seals = readSeals().pages
+	local sealsPage = ITAM.config().dr.seals
+	for _, page in ipairs(space.listPages()) do
+		local name = page.name
+		if name ~= from and name ~= to and name ~= sealsPage then
+			local text = readText(name)
+			if text and string.find(text, from, 1, true) then
+				local changed, hit = ITAM.relinkText(text, from, to)
+				if hit then
+					ctx.write(name, changed)
+					if seals[name] then ctx.seal(name) end
+				end
+			end
+		end
+	end
+end
+
+-----------------------------------------------------------------------
 -- The engine
 -----------------------------------------------------------------------
 
@@ -2614,7 +2663,7 @@ ITAM.workflows.default = {
 		{ name = "accept", label = "Accepted", from = "proposed", to = "accepted", auto = true,
 			when = { cond.quorum("approve") },
 			actions = { act.archiveCurrent("Decision/Archive/", "superseded"), act.moveTo("Decision/Approved/"),
-				act.resolve("informed"), act.inform("informed") } },
+				act.relinkDraft, act.resolve("informed"), act.inform("informed") } },
 		{ name = "withdraw", label = "Withdraw", from = "proposed", to = "draft",
 			when = { cond.isOwnerOr("deciders") },
 			confirm = "Withdraw this decision from the vote? It goes back to draft; the votes so far are cleared.",
