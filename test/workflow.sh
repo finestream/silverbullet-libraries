@@ -32,7 +32,8 @@ ME = identity.own().name
 BOB = { name = "bob" }
 -- readPage and not pageExists: that lags behind a delete followed by a write
 local function get(name) local ok, text = pcall(space.readPage, name) if ok and type(text) == "string" then return text end return nil end
-local function put(name, text) space.writePage(name, text) end
+-- through the library's writer: it forgets that the library deleted the page
+local function put(name, text) ITAM.io.write(name, text) end
 local function fmOf(name)
 	local text = get(name)
 	if not text then return nil end
