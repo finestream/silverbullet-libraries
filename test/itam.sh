@@ -728,6 +728,44 @@ guarded(function()
 end)
 '
 
+case_ "new version: a workflow that was removed leaves seals, Remove releases the page" "$NV"'
+guarded(function()
+	ITAM.useWorkflow(nil)
+	setDr("archive", F0)
+	local D = T .. "Sealed"
+	local old = doc(2, "accepted")
+	space.writePage(D, old)
+	local saved = ITAM.io.readSeals()
+	local data = ITAM.io.readSeals()
+	data.pages[D] = { sha256 = "x" }
+	ITAM.io.writeSeals(data)
+	local ok, err = pcall(function()
+		local got, why = ITAM.newVersion(D)
+		eq(got, nil, "New Version is refused with a seal entry")
+		for _, part in ipairs({ "System: Reload", "Space: Reindex", "removed on purpose", "Remove", "detection page" }) do
+			check(has(tostring(why), part), "the reason of New Version names " .. part .. ": " .. tostring(why))
+		end
+		eq(read(D), old, "the page is as it was")
+		-- a change that leaves the version alone is refused as well
+		local plan = ITAM.versionPlan(D, old, old .. "More.\n")
+		check(plan ~= nil and plan.refuse ~= nil, "versionPlan refuses")
+		for _, part in ipairs({ "System: Reload", "Space: Reindex", "removed on purpose", "Remove", "detection page" }) do
+			check(plan ~= nil and has(tostring(plan.refuse), part), "the reason of versionPlan names " .. part)
+		end
+		local left = ITAM.drReport().leftover or {}
+		check(#left >= 1 and table.concat(left, "|"):find(D, 1, true) ~= nil, "the detection page lists the entry")
+		local removed, rwhy = ITAM.drRemoveSeal(D)
+		check(removed, "Remove releases a page that exists: " .. tostring(rwhy))
+		eq(ITAM.sealOf(D), nil, "the entry is gone")
+		local A = ITAM.newVersion(D)
+		eq(A, F0 .. "/Sealed v2", "the page gets its new version")
+		eq(ITAM.io.frontmatter(read(D)).version, 3, "version raised")
+	end)
+	ITAM.io.writeSeals(saved)
+	check(ok, "the case failed: " .. tostring(err))
+end)
+'
+
 case_ "new version: the archive folder, set or not" "$NV"'
 guarded(function()
 	local old = doc(2, "accepted")

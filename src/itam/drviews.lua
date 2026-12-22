@@ -83,7 +83,11 @@ function ITAM.drReport(opts)
 	for _, line in ipairs(check.errors or {}) do table.insert(report.errors, line) end
 	for _, line in ipairs(check.info or {}) do table.insert(report.info, line) end
 	local workflow = ITAM.workflow()
-	if not workflow then return report end
+	if not workflow then
+		-- seals left behind by a workflow that is not in use: Remove releases them
+		report.leftover = ITAM.io.sortedKeys(ITAM.io.readSeals().pages)
+		return report
+	end
 	local seals = ITAM.io.readSeals()
 	for _, name in ipairs(drNames(opts)) do
 		local text = ITAM.io.read(name)
@@ -147,12 +151,14 @@ end
 -- ITAM.drRemoveSeal(name)
 --
 -- Removes the seal (and the acknowledgements) of a page that does not
--- exist any more; a page that exists keeps its seal
+-- exist any more; with a workflow in use a page that exists keeps its
+-- seal. Without a workflow (removed on purpose) the seals are left over
+-- and this releases a page that exists too
 --
 -- Returns: true, or false and the reason
 -----------------------------------------------------------------------
 function ITAM.drRemoveSeal(name)
-	if ITAM.io.read(name) ~= nil then return false, name .. " exists" end
+	if ITAM.io.read(name) ~= nil and ITAM.workflow() then return false, name .. " exists" end
 	local data = ITAM.io.readSeals()
 	if data.pages[name] == nil then return false, name .. " has no seal" end
 	-- rebuilt without the key: assigning nil to a parsed table may leave it
@@ -445,6 +451,14 @@ function ITAM.views.drChanged()
 	local root = node("div", { class = "itam-changed" })
 	if not ITAM.workflow() then
 		root.appendChild(row(nil, "No workflow is in use (dr.workflow under the itam key)."))
+		local left = {}
+		for _, name in ipairs(report.leftover or {}) do
+			table.insert(left, row(name, nil, { label = "Remove", run = function()
+				local ok, why = ITAM.drRemoveSeal(name)
+				doneOr(ok, "ITAM: seal of " .. name .. " removed", why)
+			end }))
+		end
+		root.appendChild(block("Seals left without a workflow (a client without one does not change these pages)", left))
 	end
 
 	local changed = {}
