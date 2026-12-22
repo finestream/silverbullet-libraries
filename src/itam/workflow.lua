@@ -385,7 +385,7 @@ end
 -- removePage(name)
 --
 -- Deletes a page that exists. A delete that fails is an error naming the
--- page. The name is remembered as gone for a few seconds (readText), as
+-- page. The name is remembered as gone for two minutes (readText), as
 -- the space may still return the page after the delete.
 -----------------------------------------------------------------------
 local function removePage(name)
