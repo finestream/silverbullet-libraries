@@ -335,9 +335,11 @@ end
 --
 -- The text of a page, nil when it does not exist
 -----------------------------------------------------------------------
--- A delete made in the browser reaches the server with a delay: a deleted
--- (or renamed) page was seen to stay readable for about a minute. Twice that.
-local GONE_SECONDS = 120
+-- A delete made in the browser reaches the server with a delay, and until
+-- then the page can still be read. removePage waits for the delete to be
+-- synchronized; this memory is the net for a client where that cannot be
+-- done (no sync) or did not help.
+local GONE_SECONDS = 20
 local gone = {}
 
 local function readText(name)
@@ -385,14 +387,17 @@ end
 -- removePage(name)
 --
 -- Deletes a page that exists. A delete that fails is an error naming the
--- page. The name is remembered as gone for two minutes (readText), as
--- the space may still return the page after the delete.
+-- page. The delete is then synchronized (sync.performFileSync waits until
+-- the server has it): without that the space goes on returning the page
+-- for up to a minute. The name is also remembered as gone for a few
+-- seconds (readText), for a client without sync.
 -----------------------------------------------------------------------
 local function removePage(name)
 	local text = readText(name)
 	if text == nil then return end
 	local ok, err = pcall(space.deletePage, name)
 	if not ok then error("cannot delete " .. name .. ": " .. tostring(err)) end
+	if sync and sync.performFileSync then pcall(sync.performFileSync, name .. ".md") end
 	gone[name] = { time = os.time(), text = text }
 end
 

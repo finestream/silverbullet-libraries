@@ -1657,6 +1657,34 @@ check(ok, "the case ran: " .. tostring(why))
 clean("LagM")
 '
 
+case_ "a delete is synchronized before the run goes on, and a sync that fails does not stop it" '
+clean("SyncM")
+put("Decision/Drafts/SyncM", draftText())
+local realSync = sync.performFileSync
+local synced = {}
+local ok, why = pcall(function()
+	local ok1, why1 = run("Decision/Drafts/SyncM", "submit")
+	check(ok1, "submit: " .. tostring(why1))
+	sync.performFileSync = function(path)
+		-- the delete has been made when the sync is asked for
+		local okRead, text = pcall(space.readPage, (string.gsub(path, "%.md$", "")))
+		table.insert(synced, { path = path, gone = not (okRead and type(text) == "string") })
+		error("no service worker")
+	end
+	ok1, why1 = run("Decision/Drafts/SyncM", "approve")
+	check(ok1, "accept with a sync that fails: " .. tostring(why1))
+end)
+sync.performFileSync = realSync
+check(ok, "the case ran: " .. tostring(why))
+local found = false
+for _, s in ipairs(synced) do
+	if s.path == "Decision/Drafts/SyncM.md" then found = true check(s.gone, "the page is deleted before its sync") end
+end
+check(found, "the deleted draft is synchronized by its file name")
+check(get("Decision/Approved/SyncM") ~= nil, "the decision is in force")
+clean("SyncM")
+'
+
 case_ "a delete that fails is an error naming the page" '
 clean("LagF")
 put("Decision/Drafts/LagF", draftText())
