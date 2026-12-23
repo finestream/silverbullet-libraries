@@ -75,7 +75,9 @@ shown. The library writes nothing but the pages you create from its templates.
   draft-making transition has no `copyToDraft` keeps the name `<pagePrefix>Decision/`.
   When a transition of the workflow runs `assignId` (*Submit* in the shipped
   workflow), the new page has no `id` and that transition assigns it; a workflow
-  without `assignId` gets the `id` filled in as without a workflow. An index page with
+  without `assignId` gets the `id` filled in as without a workflow. An action of
+  your own that assigns the id is marked with `ITAM.assigningId(fn)` (see the
+  decision workflow below). An index page with
   `${ITAM.views.decisions { statuses = { "accepted", "provisional" } }}`,
   `${ITAM.views.drDueForReview()}` and `${ITAM.views.drProvisional()}` shows where they
   stand.
@@ -247,6 +249,11 @@ says to reload, and the review of a change proposal shows that reason.
   these record what was there in a journal in the seals page, and a failing
   action replays it backwards. A page that changed since the run read it makes
   the run start once more, then give up.
+- An action of your own that assigns the `id` (it calls `ITAM.actions.assignId(ctx)`
+  or sets the id itself) is written as `ITAM.assigningId(function(ctx) … end)`.
+  The library cannot look into a function: without the mark, `ITAM: New Decision`
+  fills in an `id` when the draft is made, which the run then never hands out,
+  so two drafts may carry the same number.
 - A manual transition may have `confirm`, next to `when` and `actions`: `true`
   asks `retire "Offsite backups"?`, a string is the question, a function
   `function(ctx) -> string|nil` returns it (nil: no question; it gets the `ctx`
