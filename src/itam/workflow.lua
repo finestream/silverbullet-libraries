@@ -1675,19 +1675,20 @@ end
 -- the paragraph. A run that is not closed in the paragraph is text, and
 -- so is a backtick after a backslash. The text is read from left to
 -- right and what starts first wins, as in SilverBullet: a link whose
--- alias holds a code span is a link, and is rewritten.
+-- alias holds a code span is a link, and is rewritten. A link does not
+-- run over a line end.
 -----------------------------------------------------------------------
-local function relinkSpans(line, from, to)
+local function relinkSpans(text, from, to)
 	local out, pos, hit = {}, 1, false
-	while pos <= #line do
-		local link = string.find(line, "[[", pos, true)
-		local tick, tickEnd = string.find(line, "`+", pos)
+	while pos <= #text do
+		local link = string.find(text, "[[", pos, true)
+		local tick, tickEnd = string.find(text, "`+", pos)
 		if not link and not tick then break end
 		if link and (not tick or link < tick) then
-			table.insert(out, string.sub(line, pos, link - 1))
-			local close = string.find(line, "]]", link + 2, true)
-			local inner = close and string.sub(line, link + 2, close - 1)
-			if inner and not string.find(inner, "]", 1, true) then
+			table.insert(out, string.sub(text, pos, link - 1))
+			local close = string.find(text, "]]", link + 2, true)
+			local inner = close and string.sub(text, link + 2, close - 1)
+			if inner and not string.find(inner, "]", 1, true) and not string.find(inner, "\n", 1, true) then
 				local target, rest = string.match(inner, "^([^|#@]*)(.*)$")
 				if target == from then
 					hit = true
@@ -1700,15 +1701,15 @@ local function relinkSpans(line, from, to)
 				pos = link + 2
 			end
 		else
-			table.insert(out, string.sub(line, pos, tick - 1))
-			if tick > 1 and string.sub(line, tick - 1, tick - 1) == "\\" then
+			table.insert(out, string.sub(text, pos, tick - 1))
+			if tick > 1 and string.sub(text, tick - 1, tick - 1) == "\\" then
 				-- an escaped backtick opens nothing: it is text, and the search goes on after it
 				table.insert(out, "`")
 				pos = tick + 1
 			else
 				local closeEnd, search = nil, tickEnd + 1
 				while true do
-					local a, b = string.find(line, "`+", search)
+					local a, b = string.find(text, "`+", search)
 					if not a then break end
 					if b - a == tickEnd - tick then
 						closeEnd = b
@@ -1717,12 +1718,12 @@ local function relinkSpans(line, from, to)
 					search = b + 1
 				end
 				local last = closeEnd or tickEnd
-				table.insert(out, string.sub(line, tick, last))
+				table.insert(out, string.sub(text, tick, last))
 				pos = last + 1
 			end
 		end
 	end
-	table.insert(out, string.sub(line, pos))
+	table.insert(out, string.sub(text, pos))
 	return table.concat(out), hit
 end
 
@@ -1734,8 +1735,11 @@ end
 -- is kept. A link inside code is left as it is, as SilverBullet does not
 -- take it for a link either: a fenced block (``` or ~~~ at the start
 -- of a line, indented or not, also inside a quote, up to a fence of the
--- same kind and at least that length) and a code span, which may run
--- over the lines of a paragraph.
+-- same kind and at least that length, or the end of the quote) and a
+-- code span, which may run over the lines of a paragraph but not into a
+-- list item, a heading, a row of a table or another line of the
+-- frontmatter. Where it is not clear whether a link is in code, it is
+-- rewritten: a link left behind points to a page that is gone.
 --
 -- Returns: the new text, and whether anything changed
 -----------------------------------------------------------------------
@@ -1743,7 +1747,10 @@ function ITAM.relinkText(text, from, to)
 	if not string.find(text, "`", 1, true) and not string.find(text, "~~~", 1, true) then
 		return relinkPlain(text, from, to)
 	end
-	local out, hit, pos, fence, paragraph = {}, false, 1, nil, {}
+	local out, hit, pos = {}, false, 1
+	local paragraph, depthBefore = {}, 0
+	local fence, fenceDepth = nil, 0
+	local first, frontmatter = true, false
 	-- the lines gathered so far are one paragraph: its code spans end with it
 	local function flush()
 		if #paragraph == 0 then return end
@@ -1756,77 +1763,58 @@ function ITAM.relinkText(text, from, to)
 		local stop = string.find(text, "\n", pos, true)
 		local line = string.sub(text, pos, stop or #text)
 		pos = (stop or #text) + 1
-		-- without the markers of a quote (> ), and any indentation: a fenced block inside a list item is indented with it
-		local bare = line
-		while string.match(bare, "^[ \t]*>") do bare = string.gsub(bare, "^[ \t]*>", "", 1) end
+		-- the line without the markers of a quote (> ), and how many there were
+		local bare, depth = line, 0
+		while string.match(bare, "^[ \t]*>") do
+			bare = string.sub(bare, #string.match(bare, "^[ \t]*>") + 1)
+			depth = depth + 1
+		end
+		-- a fence opened inside a quote ends with the quote
+		if fence and depth < fenceDepth then fence = nil end
+		-- any indentation: a fenced block inside a list item is indented with it
 		local marker = string.match(bare, "^[ \t]*(```+)[^`]*$") or string.match(bare, "^[ \t]*(~~~+)")
+		local rule = string.match(bare, "^%-%-%-+%s*$") ~= nil
 		if fence then
 			if marker and string.sub(marker, 1, 1) == string.sub(fence, 1, 1) and #marker >= #fence
 				and string.match(bare, "^[ \t]*[`~]+%s*$") then
 				fence = nil
 			end
 			table.insert(out, line)
+		elseif first and rule then
+			frontmatter = true
+			table.insert(out, line)
+		elseif frontmatter then
+			-- every line of the frontmatter on its own: a value does not go on in the next key
+			if rule then frontmatter = false end
+			local changed, found = relinkSpans(line, from, to)
+			if found then hit = true end
+			table.insert(out, changed)
 		elseif marker then
 			flush()
-			fence = marker
+			fence, fenceDepth = marker, depth
 			table.insert(out, line)
 		elseif string.match(bare, "^%s*$") then
 			flush()
 			table.insert(out, line)
 		else
+			-- a paragraph ends where another block starts: a list item, a heading, a row of a table, a
+			-- rule, a quote that starts or ends. Only a line that goes on with the paragraph may close a
+			-- code span opened above it.
+			local alone = string.match(bare, "^%s*#") or string.match(bare, "^%s*|")
+				or string.match(bare, "^%s*[-*_][-*_ \t]*$")
+			if alone or depth ~= depthBefore or string.match(bare, "^%s*[-*+]%s")
+				or string.match(bare, "^%s*%d+[.)]%s") then
+				flush()
+			end
 			table.insert(paragraph, line)
+			-- a heading, a row of a table and a rule are one line: nothing goes on after them
+			if alone then flush() end
 		end
+		depthBefore = depth
+		first = false
 	end
 	flush()
 	return table.concat(out), hit
-end
-
------------------------------------------------------------------------
--- relinkCandidates(from, to, seals)
---
--- The pages relinkDraft reads for a link to `from`, so that an accept
--- does not read every page of the space. Read are:
---   * the pages the index lists with a link to `from`;
---   * the pages the index is behind on: the listing of the space gives
---     each page its time of change and the index the time it knows, so a
---     page that is not in the index, or with another time there (written
---     a moment ago, or the index is being rebuilt), is read. No clock is
---     compared;
---   * the sealed pages, the page of the run and the page open in the
---     editor, whose text may be ahead of the space.
--- Left out are the pages the index knows as they are and without that
--- link. When the index cannot be asked, every page is read.
---
--- Returns: a list of names, without duplicates
------------------------------------------------------------------------
-local function relinkCandidates(from, to, seals)
-	local listed = space.listPages()
-	local old = from
-	local ok, linking, known = pcall(function()
-		return query[[from l = index.tag("link") where l.toPage == old select l.page]],
-			query[[from p = index.tag("page") select { name = p.name, lastModified = p.lastModified }]]
-	end)
-	local names, seen = {}, {}
-	local function add(name)
-		if type(name) == "string" and not seen[name] then
-			seen[name] = true
-			table.insert(names, name)
-		end
-	end
-	if not ok or type(linking) ~= "table" or type(known) ~= "table" then
-		for _, page in ipairs(listed) do add(page.name) end
-		return names
-	end
-	local indexed = {}
-	for _, page in ipairs(known) do indexed[page.name] = page.lastModified end
-	for _, name in ipairs(linking) do add(name) end
-	for _, page in ipairs(listed) do
-		if page.lastModified == nil or indexed[page.name] ~= page.lastModified then add(page.name) end
-	end
-	for name in pairs(seals) do add(name) end
-	add(to)
-	add(openPage())
-	return names
 end
 
 -----------------------------------------------------------------------
@@ -1836,18 +1824,21 @@ end
 -- text or its frontmatter, now links the new one, the moved page itself
 -- included; the other decisions' sealed pages that are changed this way
 -- are sealed again, and the votes cast on a decision under vote are
--- carried over (carryVotes). The texts are read from the space, not
--- from the index, which lags behind a write: a link it does not hold
--- would keep the name of a page that is gone, with no word to anyone.
--- The index only says which pages need no reading (relinkCandidates).
--- Links to the page in force are not touched: it keeps its name.
+-- carried over (carryVotes). Every page of the space is read, and from
+-- the space, not from the index. The index cannot say which pages need
+-- no reading: it lags behind a write, is empty while it is rebuilt, and
+-- may hold a page with its time of change and without its links (a page
+-- with conflict markers, a page whose indexing failed). A link it does
+-- not hold would keep the name of a page that is gone, with no word to
+-- anyone. Links to the page in force are not touched: it keeps its name.
 -----------------------------------------------------------------------
 function ITAM.actions.relinkDraft(ctx)
 	if not ctx.moved then return end
 	local from, to = ctx.moved.from, ctx.moved.to
 	local seals = readSeals().pages
 	local sealsPage = ITAM.config().dr.seals
-	for _, name in ipairs(relinkCandidates(from, to, seals)) do
+	for _, page in ipairs(space.listPages()) do
+		local name = page.name
 		if name ~= from and name ~= sealsPage then
 			local text = readText(name)
 			if text and string.find(text, from, 1, true) then
@@ -2869,7 +2860,7 @@ ITAM.io = {
 	frontmatter = parseFrontmatter, state = stateOf,
 	readSeals = readSeals, writeSeals = writeSeals, orderStates = orderStates, validVotes = validVotes,
 	votedBy = votedBy, contentHash = contentHash, nameOf = nameOf, version = versionOf, info = infoOf,
-	contains = contains, sortedKeys = sortedKeys, without = without, relinkCandidates = relinkCandidates,
+	contains = contains, sortedKeys = sortedKeys, without = without,
 }
 
 -----------------------------------------------------------------------
