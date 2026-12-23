@@ -102,7 +102,7 @@ function ITAM.drAssignsId()
 	for _, transition in ipairs(workflow.transitions) do
 		for _, action in ipairs(transition.actions or {}) do
 			local info = ITAM.infoOfAction(action)
-			if info and info.kind == "assignId" then return true end
+			if info and info.assignsId then return true end
 		end
 	end
 	return false
