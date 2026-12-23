@@ -645,7 +645,9 @@ rewrites every link to the draft's name, in any page's text or frontmatter
 points to `Decision/Approved/X`; links to the page in force already point to
 that name and stay. **retire** (`relink`) rewrites the `dependsOn`, `related` and
 `supersedes` of the other decisions to the archive copy, and nothing else. A
-sealed page changed this way is sealed again. **toDraft** and **rejected** rewrite
+sealed page changed this way is sealed again, and the votes already cast on a
+decision under vote are carried over to the rewritten text: the rename of
+another page does not make anyone vote again. **toDraft** and **rejected** rewrite
 nothing: the archive copy of the page under vote has its own versioned name, and
 the old name is taken by the next draft (toDraft, so the links follow the
 decision) or is free (rejected). No other transition moves a page.
@@ -3529,11 +3531,39 @@ function ITAM.actions.inform(role)
 end
 
 -----------------------------------------------------------------------
+-- carryVotes(before, after)
+--
+-- For a page whose text a run changed from `before` to `after` by
+-- rewriting links only (a page it links was moved): the votes that were
+-- cast on `before` now stand on `after`. A vote holds the hash of the
+-- text it was cast on, so without this the rename of another page would
+-- consume the votes of a decision under vote, with no word to anyone.
+-- A vote that did not count before does not count after.
+--
+-- Returns: `after`, with the hash of those votes set to its own
+-----------------------------------------------------------------------
+local function carryVotes(before, after)
+	local was, now = contentHash(before), contentHash(after)
+	if was == now then return after end
+	local votes, carried = {}, false
+	for _, vote in ipairs(ITAM.list(parseFrontmatter(after).approvals)) do
+		if type(vote) == "table" and vote.sha256 == was then
+			vote.sha256 = now
+			carried = true
+		end
+		table.insert(votes, vote)
+	end
+	if not carried then return after end
+	return ITAM.setFrontmatter(after, { approvals = votes })
+end
+
+-----------------------------------------------------------------------
 -- ITAM.actions.relink
 --
 -- After a move: links to the old name in the dependsOn, related and
 -- supersedes of the other decisions now point to the new one; a sealed
--- page that is changed this way is sealed again
+-- page that is changed this way is sealed again, and the votes cast on
+-- it are carried over (carryVotes)
 -----------------------------------------------------------------------
 function ITAM.actions.relink(ctx)
 	if not ctx.moved then return end
@@ -3554,7 +3584,9 @@ function ITAM.actions.relink(ctx)
 			if hit then changes[field] = list end
 		end
 		if next(changes) ~= nil and page.name ~= from then
-			ctx.setFrontmatter(page.name, changes)
+			local before = readText(page.name)
+			if not before then error("cannot change " .. page.name .. ": the page does not exist") end
+			ctx.write(page.name, carryVotes(before, ITAM.setFrontmatter(before, changes)))
 			if seals[page.name] then ctx.seal(page.name) end
 		end
 	end
@@ -3585,9 +3617,10 @@ end
 --
 -- After a move (accept): every page that links the old name, in its
 -- text or its frontmatter, now links the new one; the other decisions'
--- sealed pages that are changed this way are sealed again. Read from
--- the space, not from the index, which lags behind a write. Links to the
--- page in force are not touched: it keeps its name.
+-- sealed pages that are changed this way are sealed again, and the
+-- votes cast on a decision under vote are carried over (carryVotes).
+-- Read from the space, not from the index, which lags behind a write.
+-- Links to the page in force are not touched: it keeps its name.
 -----------------------------------------------------------------------
 function ITAM.actions.relinkDraft(ctx)
 	if not ctx.moved then return end
@@ -3601,7 +3634,7 @@ function ITAM.actions.relinkDraft(ctx)
 			if text and string.find(text, from, 1, true) then
 				local changed, hit = ITAM.relinkText(text, from, to)
 				if hit then
-					ctx.write(name, changed)
+					ctx.write(name, carryVotes(text, changed))
 					if seals[name] then ctx.seal(name) end
 				end
 			end
@@ -4125,7 +4158,7 @@ describeAction("moveTo", function(folder) return { folder = folder, label = labe
 describeAction("copyToDraft", function(folder) return { folder = folder } end)
 table.insert(ITAM.actionInfo, { ITAM.actions.clearVotes, { kind = "clearVotes", label = "clearVotes" } })
 describeAction("inform", function(role) return { role = role or "informed", label = labelOf("inform", role or "informed") } end)
-table.insert(ITAM.actionInfo, { ITAM.actions.assignId, { kind = "assignId", label = "assignId" } })
+table.insert(ITAM.actionInfo, { ITAM.actions.assignId, { kind = "assignId", label = "assignId", assignsId = true } })
 
 -----------------------------------------------------------------------
 -- ITAM.assigningId(fn)
@@ -4137,7 +4170,8 @@ table.insert(ITAM.actionInfo, { ITAM.actions.assignId, { kind = "assignId", labe
 -- would fill in a number that the run never handed out.
 --
 -- Marking a function twice adds nothing; a function that already has an
--- entry keeps it and gets the kind. Anything but a function is an error.
+-- entry (an action made by a factory, such as moveTo) keeps it and its
+-- kind, and gets `assignsId`. Anything but a function is an error.
 --
 -- Returns: fn
 -----------------------------------------------------------------------
@@ -4145,9 +4179,9 @@ function ITAM.assigningId(fn)
 	if type(fn) ~= "function" then error("ITAM.assigningId: a function is expected, got " .. type(fn)) end
 	local info = ITAM.infoOfAction(fn)
 	if info then
-		info.kind = "assignId"
+		info.assignsId = true
 	else
-		table.insert(ITAM.actionInfo, { fn, { kind = "assignId" } })
+		table.insert(ITAM.actionInfo, { fn, { kind = "assignId", assignsId = true } })
 	end
 	return fn
 end
@@ -5513,7 +5547,7 @@ function ITAM.drAssignsId()
 	for _, transition in ipairs(workflow.transitions) do
 		for _, action in ipairs(transition.actions or {}) do
 			local info = ITAM.infoOfAction(action)
-			if info and info.kind == "assignId" then return true end
+			if info and info.assignsId then return true end
 		end
 	end
 	return false
