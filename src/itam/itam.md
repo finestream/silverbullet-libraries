@@ -626,7 +626,8 @@ rewrites every link to the draft's name, in any page's text or frontmatter
 (`[[Decision/Drafts/X]]`; an alias, header or position is kept), so that it
 points to `Decision/Approved/X`, in the accepted page itself too; links to the
 page in force already point to that name and stay. A link inside code (a code
-span within a line, a fenced block) is not a link and is left as it is; a code
+span within a line, a fenced block, also one indented in a list) is not a link
+and is left as it is; a link whose alias holds a code span is a link; a code
 span that runs over several lines and a fence inside a quote (`> ```) are not
 recognised, and a link there is rewritten. Accept reads every page of the space
 for this, and not the index, which lags behind a write: no link to the draft is
