@@ -465,6 +465,11 @@ if ITAM.workflow() then
 		name = "editor:pageModified",
 		run = function() if not ITAM.bar.quiet then ITAM.bar.modified() end end,
 	}
+	-- a rename made in SilverBullet: the seals follow it (workflow.lua)
+	event.listen {
+		name = "file:renamed",
+		run = function(e) ITAM.renamed(e.data) end,
+	}
 
 	local seen = {}
 	for _, transition in ipairs(ITAM.workflow().transitions) do

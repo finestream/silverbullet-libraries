@@ -17,7 +17,9 @@ trap 'rm -f "$cookies"' EXIT
 docker rm -f "$container" >/dev/null 2>&1 || true
 docker volume rm "$volume" >/dev/null 2>&1 || true
 docker run --rm --entrypoint /silverbullet -v "$volume:/data" "$image" setup /data --admin "admin:$password" >/dev/null
-docker run --rm -d --name "$container" -e PUID=0 -p "$port:3000" -v "$volume:/data" -v "$space:/data/spaces/test" "$image" >/dev/null
+# The headless browser keeps many files open during the tests: with the 1024 some Docker set-ups give a
+# container (colima), its requests fail after a while and every later case says "Offline".
+docker run --rm -d --name "$container" --ulimit nofile=65536:65536 -e PUID=0 -p "$port:3000" -v "$volume:/data" -v "$space:/data/spaces/test" "$image" >/dev/null
 
 # api <method> <path> <JSON>: the admin API, with the session of the login; fails on an HTTP error.
 api() { curl -fsS -b "$cookies" -c "$cookies" -X "$1" -H 'Content-Type: application/json' -d "$3" "$url/.dashboard/api$2"; }

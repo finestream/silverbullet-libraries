@@ -231,7 +231,9 @@ see `ITAM.workflows.default`) and ITAM runs the lifecycle of a decision: its
 `states` replace `dr.statuses`, a transition is run with
 `ITAM.run(page, transition)` (`ITAM.available(page)` lists what a page may do),
 and every page that enters a state with `sealed` is sealed in the page named by
-`dr.seals` (default `Library/Finestream/ITAM Seals`). The default workflow keeps
+`dr.seals` (default `Library/Finestream/ITAM Seals`; it also keeps the
+acknowledgements and `reissued`, the lasting record of the seals issued again:
+page, time, person, kind, old and new hash, renames). The default workflow keeps
 a decision in `Decision/Drafts/`, `Decision/Approved/` and `Decision/Archive/`.
 
 **Every open client must reload after the workflow is set or changed**
@@ -531,7 +533,11 @@ always, an empty one saying *none*:
 
 - **Changed since sealed**: pages in a sealed state whose text differs from
   their seal (the hash is `crypto.sha256` of the page with line endings
-  normalised to LF, so CRLF against LF is no change);
+  normalised to LF, so CRLF against LF is no change), each with **Re-issue**:
+  after a question (Cancel first) the seal is taken over the page as it is now
+  (`ITAM.drReissue(page)`). Look at the change first, with *Revision: Page
+  History*. Votes cast on the old text are not carried over; they show under
+  *Votes that no longer count*. There is no button for all of them;
 - **In a sealed state and not sealed**, with **Seal all**: after one
   confirmation that names the pages, ITAM seals them as they are now. Pages that
   changed are not sealed this way: look at them first, and undo an accidental
@@ -543,6 +549,9 @@ always, an empty one saying *none*:
   acknowledgements of that page); without a workflow in use the section is
   **Seals left without a workflow**, which lists every entry, pages that exist
   included;
+- **Seals issued again**: the record, newest first, with the page, the time, the
+  person and the kind: `rename` (by ITAM after a rename, with the old and the new
+  name; see **Links** below) or `manual` (**Re-issue**). It is kept for good;
 - **Unfinished run**, with **Rewind**: a run died after its first write, and the
   journal in the seals page is replayed backwards;
 - **Configuration check**: what `ITAM.checkWorkflow` found. A refused workflow is
@@ -641,6 +650,28 @@ nothing: the archive copy of the page under vote has its own versioned name, and
 the old name is taken by the next draft (toDraft, so the links follow the
 decision) or is free (rejected). No other transition moves a page.
 
+**A rename by a person** (*Page: Rename*, a prefix or folder rename, a move in
+the space tree) makes SilverBullet rewrite the links in the linking pages, sealed
+decisions among them. With a workflow in use ITAM listens to `file:renamed` and
+puts this right, with nothing to click:
+
+- for a page that no longer matches its seal, the old names are put back into the
+  links of a copy; if the copy is exactly the sealed text, the rename is the only
+  change, and the page is sealed again by the person who renamed. Votes already
+  cast on a decision under vote are carried over;
+- a sealed decision that is itself renamed takes its seal and its
+  acknowledgements along, unless the new name has a seal already;
+- each seal issued again is recorded in the seals page and listed on the detection
+  page under *Seals issued again*; a notification names the pages sealed again and
+  the linking pages that stay changed.
+
+Everything else stays *changed since sealed*, for a person to look at and
+**Re-issue** on the detection page: a page that differed from its seal before the
+rename, one that already had a link to the new name, a link that SilverBullet
+writes in a short form, with other quotes in the frontmatter or inside a data
+block, a relative Markdown link of a decision moved to another folder, and every
+rename made outside SilverBullet (it announces none).
+
 Copy this onto the decisions index page (`dr.tagPage`), so that people and agents
 read it:
 
@@ -681,7 +712,7 @@ the configuration run `System: Reload`, then `Space: Reindex`.
 | `${ITAM.views.decisions { area = "…", statuses = { "…" }, relations = { "dependsOn", "related", "supersedes" } }}` | a decision index: the decisions as a graph; every option is optional; `area` keeps the decisions of that area, also those that list it among several |
 | `${ITAM.views.drDueForReview(180)}` | a decision index: active decisions not reviewed for that many days (default: `reviewDays`) |
 | `${ITAM.views.drProvisional()}` | a decision index: the provisional decisions, longest unchanged first |
-| `${ITAM.views.drChanged()}` | the detection page (with a workflow): changes to sealed pages, votes that no longer count, unknown statuses, orphaned seals, an unfinished run, the check of the configuration; buttons **Seal all**, **Remove**, **Rewind** |
+| `${ITAM.views.drChanged()}` | the detection page (with a workflow): changes to sealed pages, votes that no longer count, unknown statuses, orphaned seals, the seals issued again, an unfinished run, the check of the configuration; buttons **Re-issue**, **Seal all**, **Remove**, **Rewind** |
 | `${ITAM.views.drLifecycle()}` | the configured workflow as a Mermaid `stateDiagram-v2` (readable as source without a Mermaid library) |
 | `${ITAM.views.drMine()}` | what waits for you: the votes to cast and the versions to acknowledge; button **Acknowledge** |
 
