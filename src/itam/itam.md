@@ -627,7 +627,9 @@ rewrites every link to the draft's name, in any page's text or frontmatter
 points to `Decision/Approved/X`; links to the page in force already point to
 that name and stay. **retire** (`relink`) rewrites the `dependsOn`, `related` and
 `supersedes` of the other decisions to the archive copy, and nothing else. A
-sealed page changed this way is sealed again. **toDraft** and **rejected** rewrite
+sealed page changed this way is sealed again, and the votes already cast on a
+decision under vote are carried over to the rewritten text: the rename of
+another page does not make anyone vote again. **toDraft** and **rejected** rewrite
 nothing: the archive copy of the page under vote has its own versioned name, and
 the old name is taken by the next draft (toDraft, so the links follow the
 decision) or is free (rejected). No other transition moves a page.
