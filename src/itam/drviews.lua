@@ -8,8 +8,9 @@
 --   ITAM.views.drChanged()    pages in a sealed state that changed or are
 --                             not sealed, votes that no longer count, a
 --                             status that is no state, seals of pages that
---                             are gone, an unfinished run, the check of
---                             the configuration
+--                             are gone, the seals issued again, an
+--                             unfinished run, the check of the
+--                             configuration
 --   ITAM.views.drLifecycle()  the configured workflow as a Mermaid
 --                             stateDiagram-v2
 --   ITAM.views.drMine()       the votes to cast and the versions to
@@ -67,30 +68,32 @@ end
 -- names) replaces the pages tagged `dr`.
 --
 -- Returns: { changed, unsealed, votes, status, orphans, journal,
---   errors, info, leftover }: `changed` and `unsealed` are lists of { page, state }
+--   errors, info, leftover, reissued }: `changed` and `unsealed` are lists of { page, state }
 --   (a sealed state whose text differs from its seal, or without one),
 --   `votes` of { page, by, vote, version } (votes that do not count for
 --   the version and text of the page), `status` of { page, status }
 --   (not a state of the workflow), `orphans` of page names (seals whose
 --   page is gone), `journal` { run, entries } of an unfinished run or
---   nil, `errors` and `info` the check of the configuration. Without a
---   workflow in use only errors and info are filled, and `leftover` (a
---   list of page names: every entry of the seals page, pages that exist
---   included).
+--   nil, `errors` and `info` the check of the configuration, `reissued`
+--   the record of the seals issued again, newest first. Without a
+--   workflow in use only errors, info and reissued are filled, and
+--   `leftover` (a list of page names: every entry of the seals page,
+--   pages that exist included).
 -----------------------------------------------------------------------
 function ITAM.drReport(opts)
 	local report = { changed = {}, unsealed = {}, votes = {}, status = {}, orphans = {}, journal = nil,
-		errors = {}, info = {} }
+		errors = {}, info = {}, reissued = {} }
+	local seals = ITAM.io.readSeals()
+	for _, entry in ipairs(ITAM.io.reissued(seals)) do table.insert(report.reissued, 1, entry) end
 	local check = ITAM.workflowCheck or {}
 	for _, line in ipairs(check.errors or {}) do table.insert(report.errors, line) end
 	for _, line in ipairs(check.info or {}) do table.insert(report.info, line) end
 	local workflow = ITAM.workflow()
 	if not workflow then
 		-- seals left behind by a workflow that is not in use: Remove releases them
-		report.leftover = ITAM.io.sortedKeys(ITAM.io.readSeals().pages)
+		report.leftover = ITAM.io.sortedKeys(seals.pages)
 		return report
 	end
-	local seals = ITAM.io.readSeals()
 	for _, name in ipairs(drNames(opts)) do
 		local text = ITAM.io.read(name)
 		if text then
@@ -188,6 +191,24 @@ function ITAM.drRemoveSealAsking(name)
 		if not asked or not yes then return false, "cancelled" end
 	end
 	return ITAM.drRemoveSeal(name)
+end
+
+-----------------------------------------------------------------------
+-- ITAM.drReissueAsking(name)
+--
+-- What the button Re-issue of *Changed since sealed* calls: asks once
+-- (ITAM.bar.confirm, a picker whose Enter cancels), naming the page and
+-- what is sealed; Cancel changes nothing. ITAM.drReissue (workflow.lua)
+-- itself never asks.
+--
+-- Returns: true, or false and the reason ("cancelled" when not confirmed)
+-----------------------------------------------------------------------
+function ITAM.drReissueAsking(name)
+	local question = "Issue the seal of " .. name .. " again? It is taken over the page as it is now, whatever "
+		.. "changed. Look at the change first: Revision: Page History."
+	local asked, yes = pcall(ITAM.bar.confirm, question, "Re-issue", name)
+	if not asked or yes ~= true then return false, "cancelled" end
+	return ITAM.drReissue(name)
 end
 
 -----------------------------------------------------------------------
@@ -464,7 +485,9 @@ end
 -- ITAM.views.drChanged()
 --
 -- The detection page: every section is always shown, an empty one says
--- *none*. Seal all (after one confirmation naming the pages), Remove
+-- *none*. Re-issue (one changed page, after a question,
+-- ITAM.drReissueAsking), Seal all (after one confirmation naming the
+-- pages), Remove
 -- (the seal of a page that is gone) and Rewind (an unfinished run) are
 -- the buttons, and without a workflow in use Remove in *Seals left
 -- without a workflow* (ITAM.drRemoveSealAsking: it asks first for a page
@@ -490,7 +513,12 @@ function ITAM.views.drChanged()
 
 	local changed = {}
 	for _, entry in ipairs(report.changed) do
-		table.insert(changed, row(entry.page, entry.state .. ": the text is not the sealed text"))
+		table.insert(changed, row(entry.page, entry.state .. ": the text is not the sealed text",
+			{ label = "Re-issue", run = function()
+				local ok, why = ITAM.drReissueAsking(entry.page)
+				if why == "cancelled" then return end
+				doneOr(ok, "ITAM: seal of " .. entry.page .. " issued again", why)
+			end }))
 	end
 	root.appendChild(block("Changed since sealed", changed))
 
@@ -527,6 +555,18 @@ function ITAM.views.drChanged()
 		end }))
 	end
 	root.appendChild(block("Seals of pages that no longer exist", orphans))
+
+	local reissued = {}
+	for _, entry in ipairs(report.reissued) do
+		local text = tostring(entry.at) .. ", " .. tostring(entry.by) .. ", " .. tostring(entry.kind)
+		local names = {}
+		for _, pair in ipairs(entry.renames or {}) do
+			table.insert(names, tostring(pair.from) .. " → " .. tostring(pair.to))
+		end
+		if #names > 0 then text = text .. ": " .. table.concat(names, ", ") end
+		table.insert(reissued, row(entry.page, text))
+	end
+	root.appendChild(block("Seals issued again", reissued))
 
 	local journal = {}
 	if report.journal then

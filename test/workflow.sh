@@ -2485,6 +2485,485 @@ eq(ITAM.versionPlan(A, other, changed(other)), nil, "not tagged dr: nil")
 cleanAll()
 '
 
+# A rename made in SilverBullet (index.renamePageCommand, what Page: Rename runs) and the seals.
+# The pages, a decision D that links P in every form, and what the seals page says about it.
+read -r -d '' REN <<'LUA'
+local P, Q, R, D = "Ren/P", "Ren/Q", "Ren/R", "Decision/Approved/Ren"
+local E = "Decision/Approved/RenE"
+local function has(text, needle) return text ~= nil and string.find(text, needle, 1, true) ~= nil end
+local function pause(ms) js.window.eval("new Promise(function (r) { setTimeout(r, " .. ms .. "); })") end
+local function cleanRen()
+	for _, name in ipairs({ P, Q, R, D, E, "Decision/Drafts/Ren" }) do wipe(name) end
+	local data = ITAM.io.readSeals()
+	for _, name in ipairs({ D, E, "Decision/Drafts/Ren" }) do
+		data.pages, data.acks = ITAM.io.without(data.pages, name), ITAM.io.without(data.acks, name)
+	end
+	data = ITAM.io.without(data, "reissued")
+	ITAM.io.writeSeals(data)
+end
+-- a decision whose related and body are given
+local function decision(name, body, related, status)
+	put(name, "---\ntags: dr\nstatus: " .. (status or "accepted") .. "\nversion: 3\nowner: \"@" .. ME .. "\"\ndeciders: \"@" .. ME
+		.. ", @bob\"\n# a comment that has to survive\n" .. (related and ("related:\n  - \"[[" .. related .. "]]\"\n  - \"[[index]]\"\n") or "")
+		.. "---\n# Title\n\n" .. body .. "\n")
+end
+local LINKS = "See [[Ren/P]], [[Ren/P|the page]] and [[Ren/P#Part]]."
+-- through the command itself; it waits for the index before it plans, and for the listeners after
+local function rename(from, to)
+	return system.invokeFunction("index.renamePageCommand", { oldPage = from, page = to })
+end
+local function record() return ITAM.io.reissued(ITAM.io.readSeals()) end
+local function open(name)
+	editor.navigate(name)
+	for _ = 1, 40 do
+		if editor.getCurrentPage() == name then break end
+		pause(250)
+	end
+	pause(500)
+end
+LUA
+
+case_ "rename, fact 1: file:renamed comes with the pair, after the links are rewritten, before the call returns" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+decision(D, LINKS, P)
+SEEN = {}
+if not RENLISTENER then
+	RENLISTENER = true
+	event.listen { name = "file:renamed", run = function(e)
+		table.insert(SEEN, { from = e.data[1].from, to = e.data[1].to, count = #e.data, text = select(2, pcall(space.readPage, "Decision/Approved/Ren")) })
+	end }
+end
+rename(P, Q)
+eq(#SEEN, 1, "one event when the call has returned")
+eq(SEEN[1] and SEEN[1].from, "Ren/P.md", "from")
+eq(SEEN[1] and SEEN[1].to, "Ren/Q.md", "to")
+eq(SEEN[1] and SEEN[1].count, 1, "one pair")
+check(SEEN[1] and has(SEEN[1].text, "[[Ren/Q]]") and not has(SEEN[1].text, "Ren/P"), "the linking page already holds the new link")
+cleanRen()
+'
+
+case_ "rename, fact 2: relinkText gives the text from before the rename back, byte for byte" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+decision(D, LINKS, P)
+local before = get(D)
+rename(P, Q)
+local after = get(D)
+check(has(after, "See [[Ren/Q]], [[Ren/Q|the page]] and [[Ren/Q#Part]].") and has(after, "- \"[[Ren/Q]]\""), "rewritten: " .. tostring(after))
+eq(ITAM.relinkText(after, Q, P), before, "back")
+cleanRen()
+'
+
+case_ "rename, fact 3: a sealed decision open in the editor is sealed again, no question, no draft" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+decision(D, LINKS, P)
+ITAM.seal(D)
+open(D)
+ITAM.bar.load(D)
+check(ITAM.bar.kept() and ITAM.bar.kept().verified, "the sealed text is kept")
+local invoke0, asked = ITAM.bar.invoke, 0
+ITAM.bar.invoke = function() asked = asked + 1 return false, "test" end
+ITAM.bar.quiet = false
+rename(P, Q)
+pause(1500)
+eq(asked, 0, "no question")
+eq(get("Decision/Drafts/Ren"), nil, "no draft")
+check(has(get(D), "[[Ren/Q#Part]]") and not has(get(D), "Ren/P"), "the space holds the new links")
+eq(editor.getText(), get(D), "and so does the editor")
+eq(ITAM.sealState(D), "sealed", "sealed")
+eq(ITAM.sealOf(D).sha256, ITAM.io.sha(get(D)), "over the text of the space")
+eq(ITAM.bar.kept().text, get(D), "the text kept is the new sealed text")
+check(ITAM.bar.kept().verified, "and it matches its seal")
+-- the next real change asks as before
+local sealed = editor.getText()
+editor.replaceRange(#sealed, #sealed, "TYPED")
+for _ = 1, 20 do if asked > 0 then break end pause(100) end
+ITAM.bar.modified()
+eq(asked, 1, "a real change asks once")
+eq(editor.getText(), sealed, "and the sealed text is back")
+ITAM.bar.invoke = invoke0
+pause(1500)
+open("index")
+cleanRen()
+'
+
+case_ "rename: a decision in force is sealed again, with a record; its version stays" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+decision(D, LINKS, P)
+ITAM.seal(D)
+local was = ITAM.sealOf(D).sha256
+rename(P, Q)
+eq(ITAM.sealState(D), "sealed", "sealed")
+local entry = ITAM.sealOf(D)
+eq(entry.sha256, ITAM.io.sha(get(D)), "the hash of the new text")
+check(entry.sha256 ~= was, "another hash")
+eq(entry.version, 3, "version")
+eq(entry.by, ME, "by the person who renamed")
+local list = record()
+eq(#list, 1, "one record")
+local r = list[1] or {}
+eq(r.page, D, "page") eq(r.kind, "rename", "kind") eq(r.by, ME, "by") eq(r.was, was, "was") eq(r.now, entry.sha256, "now")
+eq(r.at, entry.sealed, "at")
+eq(#(r.renames or {}), 1, "one pair")
+eq(r.renames and r.renames[1].from, P, "from") eq(r.renames and r.renames[1].to, Q, "to")
+eq(ITAM.unfinishedJournal(), nil, "no journal")
+check(not ITAM.running, "no run left going")
+cleanRen()
+'
+
+case_ "rename: changed before, not linked, or a link to the new name before: left as it is, no record" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+-- one word differs before the rename
+decision(D, LINKS, P)
+ITAM.seal(D)
+put(D, string.gsub(get(D), "Title", "Titel"))
+-- differs and does not link P
+decision(E, "Nothing.", nil)
+ITAM.seal(E)
+put(E, string.gsub(get(E), "Nothing", "Something"))
+local textE = get(E)
+local before = yaml.stringify(ITAM.io.readSeals())
+rename(P, Q)
+check(has(get(D), "[[Ren/Q]]"), "the link was rewritten")
+eq(ITAM.sealState(D), "changed", "one word: changed")
+eq(ITAM.sealState(E), "changed", "no link: changed")
+eq(get(E), textE, "no link: untouched")
+eq(yaml.stringify(ITAM.io.readSeals()), before, "the seals page is as before: entries and no record")
+-- a link to the new name was there before the rename
+cleanRen()
+put(P, "# Part\n")
+decision(D, LINKS .. " And [[Ren/Q]].", P)
+ITAM.seal(D)
+before = yaml.stringify(ITAM.io.readSeals())
+rename(P, Q)
+eq(ITAM.sealState(D), "changed", "a link to the new name before: changed")
+eq(yaml.stringify(ITAM.io.readSeals()), before, "the seals page is as before")
+cleanRen()
+'
+
+case_ "rename: a vote on a decision under vote still counts; two renames one after the other" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+local V = "Decision/Drafts/Ren"
+put(V, draftText("@" .. ME .. ", @bob", "related: \"[[Ren/P]]\"\n"))
+local ok, why = run(V, "submit")
+check(ok, "submit: " .. tostring(why))
+ok, why = run(V, "approve")
+check(ok, "approve: " .. tostring(why))
+rename(P, Q)
+eq(ITAM.sealState(V), "sealed", "sealed after the first rename")
+check(has(get(V), "[[Ren/Q]]"), "the link is rewritten")
+eq(#ITAM.io.validVotes(fmOf(V), get(V)), 1, "the vote counts")
+rename(Q, R)
+eq(ITAM.sealState(V), "sealed", "sealed after the second rename")
+eq(#ITAM.io.validVotes(fmOf(V), get(V)), 1, "the vote still counts")
+local list = record()
+eq(#list, 2, "two records")
+eq(list[2] and list[2].was, list[1] and list[1].now, "the second starts where the first ended")
+eq(#ITAM.drReport({ pages = { V } }).votes, 0, "no vote reported as no longer counting")
+ok, why = run(V, "approve", BOB)
+check(ok, "the second vote: " .. tostring(why))
+eq((fmOf("Decision/Approved/Ren") or {}).status, "accepted", "both votes accept it")
+clean("Ren")
+cleanRen()
+'
+
+case_ "rename: a batch in which two linked pages move" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+put(Q, "# Q\n")
+decision(D, LINKS .. " [[Ren/Q]]", Q)
+ITAM.seal(D)
+system.invokeFunction("index.renamePrefixCommand", { oldPrefix = "Ren/", newPrefix = "Ren2/", disableConfirmation = true })
+check(has(get(D), "[[Ren2/P]]") and has(get(D), "[[Ren2/Q]]") and not has(get(D), "Ren/"), "both links rewritten")
+eq(ITAM.sealState(D), "sealed", "sealed")
+eq(#record(), 1, "one record for the page")
+eq(#(record()[1].renames or {}), 2, "with both pairs")
+wipe("Ren2/P")
+wipe("Ren2/Q")
+cleanRen()
+'
+
+case_ "rename: the sealed decision itself: entry and acknowledgements move; an entry at the new name stays" "$REN"'
+cleanRen()
+decision(D, "Body")
+ITAM.seal(D)
+local data = ITAM.io.readSeals()
+data.acks[D] = { bob = { version = 3, date = "2026-01-01" } }
+data.acks[E] = { carol = { version = 9, date = "2026-01-01" } }
+ITAM.io.writeSeals(data)
+local was = ITAM.sealOf(D)
+rename(D, E)
+eq(ITAM.sealState(E), "sealed", "sealed under the new name")
+eq(ITAM.sealOf(D), nil, "no entry under the old name")
+eq((ITAM.sealOf(E) or {}).sha256, was.sha256, "the same seal")
+data = ITAM.io.readSeals()
+check(data.acks[D] == nil and data.acks[E] and data.acks[E].bob ~= nil, "the acknowledgements moved")
+check(data.acks[E] and data.acks[E].carol == nil, "those of an earlier page of that name are gone")
+local r = record()[1] or {}
+eq(#record(), 1, "one record")
+eq(r.page, E, "under the new name")
+check(r.was == was.sha256 and r.now == was.sha256, "was and now are the same")
+eq(r.renames and r.renames[1].from, D, "the pair")
+-- a page that links itself: moved, and sealed again over the new link
+cleanRen()
+decision(D, "See [[" .. D .. "]]")
+ITAM.seal(D)
+rename(D, E)
+check(has(get(E), "[[" .. E .. "]]"), "its own link is rewritten")
+eq(ITAM.sealState(E), "sealed", "a page that links itself is sealed")
+eq(#record(), 1, "one record")
+eq(#(record()[1].renames or {}), 1, "one pair")
+-- an entry at the new name: nothing moves
+cleanRen()
+decision(E, "Other")
+ITAM.seal(E)
+wipe(E)
+decision(D, "Body")
+ITAM.seal(D)
+local before = yaml.stringify(ITAM.io.readSeals())
+rename(D, E)
+eq(yaml.stringify(ITAM.io.readSeals()), before, "nothing moves")
+eq(ITAM.sealState(E), "changed", "the page shows as changed")
+cleanRen()
+'
+
+case_ "rename: an error stays in the listener, the rename succeeds, the page stays changed" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+decision(D, LINKS, P)
+ITAM.seal(D)
+local entry = ITAM.sealOf(D).sha256
+local relink0, flash0 = ITAM.relinkText, editor.flashNotification
+local said = {}
+ITAM.relinkText = function() error("boom") end
+editor.flashNotification = function(message) if has(message, "ITAM:") then table.insert(said, message) end end
+local called, renamed = pcall(rename, P, Q)
+ITAM.relinkText, editor.flashNotification = relink0, flash0
+check(called and renamed == true, "the rename succeeds: " .. tostring(renamed))
+check(get(Q) ~= nil and get(P) == nil, "the page has moved")
+eq(ITAM.sealState(D), "changed", "changed")
+eq(ITAM.sealOf(D).sha256, entry, "the entry is untouched")
+eq(#record(), 0, "no record")
+eq(#said, 1, "one notification")
+check(has(said[1], D), "that names the page: " .. tostring(said[1]))
+check(not ITAM.running, "no run left going")
+cleanRen()
+'
+
+case_ "rename: a decision under vote that is open in the editor keeps its vote; space and editor agree" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+local V = "Decision/Drafts/Ren"
+put(V, draftText("@" .. ME .. ", @bob", "related: \"[[Ren/P]]\"\n"))
+local ok, why = run(V, "submit")
+check(ok, "submit: " .. tostring(why))
+ok, why = run(V, "approve")
+check(ok, "approve: " .. tostring(why))
+open(V)
+rename(P, Q)
+pause(1500)
+eq(editor.getText(), get(V), "space and editor")
+check(has(get(V), "[[Ren/Q]]"), "the new link")
+eq(ITAM.sealState(V), "sealed", "sealed")
+eq(#ITAM.io.validVotes(fmOf(V), get(V)), 1, "the vote counts")
+open("index")
+cleanRen()
+'
+
+case_ "rename: a change typed while the listener works is handled after it" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+decision(D, LINKS, P)
+ITAM.seal(D)
+decision(E, "Nothing.")
+ITAM.seal(E)
+open(E)
+ITAM.bar.load(E)
+local sealed = editor.getText()
+local relink0, invoke0, asked, change = ITAM.relinkText, ITAM.bar.invoke, 0, nil
+ITAM.bar.invoke = function(name, transition, opts) asked = asked + 1 change = opts.change return false, "test" end
+local typed = false
+ITAM.relinkText = function(...)
+	if not typed then typed = true editor.replaceRange(#sealed, #sealed, "TYPED") pause(200) end
+	return relink0(...)
+end
+ITAM.bar.quiet = false
+rename(P, Q)
+for _ = 1, 20 do if asked > 0 then break end pause(100) end
+pause(300)
+ITAM.relinkText, ITAM.bar.invoke = relink0, invoke0
+check(typed, "typed while it worked")
+eq(asked, 1, "asked once")
+eq(change, sealed .. "TYPED", "with the change")
+eq(editor.getText(), sealed, "the sealed text is back")
+eq(ITAM.sealState(D), "sealed", "the other page is sealed again")
+pause(1500)
+open("index")
+cleanRen()
+'
+
+case_ "rename: the notification names the pages the rename left changed, and no others" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+local forms = { "[x](/Ren/P)", "[[^Ren/P]]" }
+for _, form in ipairs(forms) do
+	decision(D, "See " .. form, nil)
+	ITAM.seal(D)
+	decision(E, "See [[Ren/Q2]]", nil)
+	ITAM.seal(E)
+	put(E, get(E) .. "More\n")
+	local result
+	local renamed0 = ITAM.renamed
+	ITAM.renamed = function(...) result = renamed0(...) return result end
+	rename(P, Q)
+	ITAM.renamed = renamed0
+	check(has(get(D), "Ren/Q"), form .. " is rewritten: " .. tostring(get(D)))
+	eq(result and table.concat(result.left, "|"), D, form .. ": left")
+	rename(Q, P)
+end
+cleanRen()
+'
+
+case_ "rename: while a run is going the seals are left alone, and a notification says so" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+decision(D, LINKS, P)
+ITAM.seal(D)
+local before = yaml.stringify(ITAM.io.readSeals())
+local flash0, said = editor.flashNotification, {}
+editor.flashNotification = function(message) if has(message, "ITAM:") then table.insert(said, message) end end
+ITAM.running = true
+rename(P, Q)
+local still = ITAM.running
+ITAM.running = false
+editor.flashNotification = flash0
+check(still, "the flag of the other run is not cleared")
+eq(yaml.stringify(ITAM.io.readSeals()), before, "the seals page")
+eq(#said, 1, "one notification")
+check(has(said[1], "another run is going"), "with the reason: " .. tostring(said[1]))
+cleanRen()
+'
+
+case_ "rename: without a workflow in use the seals page stays byte-identical" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+decision(D, LINKS, P)
+ITAM.seal(D)
+local page = ITAM.config().dr.seals
+local before = get(page)
+ITAM.useWorkflow(nil)
+rename(P, Q)
+rename(D, E)
+ITAM.useWorkflow(ITAM.workflows.default)
+check(has(get(E), "[[Ren/Q]]"), "both renames happened")
+eq(get(page), before, "the seals page")
+cleanRen()
+'
+
+case_ "Re-issue: a changed page is sealed with a record, votes are not carried over, the refusals" "$REN"'
+cleanRen()
+decision(D, "Body")
+ITAM.seal(D)
+local was = ITAM.sealOf(D).sha256
+local ok, why = ITAM.drReissue(D)
+check(ok == false and has(why, "matches its seal"), "a page that matches: " .. tostring(why))
+put(D, string.gsub(get(D), "Body", "Another body"))
+eq(ITAM.sealState(D), "changed", "changed")
+ITAM.useWorkflow(nil)
+ok, why = ITAM.drReissue(D)
+ITAM.useWorkflow(ITAM.workflows.default)
+check(ok == false and has(why, "no workflow"), "without a workflow: " .. tostring(why))
+eq(ITAM.sealOf(D).sha256, was, "the refusals write nothing")
+ok, why = ITAM.drReissue(D, { me = BOB })
+check(ok == true, "re-issued: " .. tostring(why))
+eq(ITAM.sealState(D), "sealed", "sealed")
+local r = record()[1] or {}
+eq(#record(), 1, "one record")
+eq(r.kind, "manual", "kind") eq(r.by, "bob", "by") eq(r.was, was, "was") eq(r.now, ITAM.sealOf(D).sha256, "now")
+eq(r.renames, nil, "no pairs")
+-- a run that starts while the person is looked up is not disturbed
+local own0 = identity.own
+put(D, get(D) .. "More\n")
+identity.own = function() ITAM.running = true return own0() end
+ok, why = ITAM.drReissue(D)
+identity.own = own0
+check(ok == false and has(why, "another run"), "another run: " .. tostring(why))
+check(ITAM.running, "its flag stays")
+ITAM.running = false
+eq(#record(), 1, "no second record")
+ok, why = ITAM.drReissue("Decision/Approved/NoSuchPage")
+check(ok == false and has(why, "does not exist"), "no page: " .. tostring(why))
+decision(E, "Body")
+ok, why = ITAM.drReissue(E)
+check(ok == false and has(why, "no seal"), "no entry: " .. tostring(why))
+decision(E, "Body", nil, "draft")
+ITAM.seal(E)
+put(E, get(E) .. "More\n")
+ok, why = ITAM.drReissue(E)
+check(ok == false and has(why, "not sealed"), "a state that is not sealed: " .. tostring(why))
+eq(#record(), 1, "still one record")
+-- under vote
+local V = "Decision/Drafts/Ren"
+put(V, draftText("@" .. ME .. ", @bob"))
+ok, why = run(V, "submit")
+check(ok, "submit: " .. tostring(why))
+ok, why = run(V, "approve")
+check(ok, "approve: " .. tostring(why))
+put(V, string.gsub(get(V), "\nBody\n", "\nAnother body\n"))
+ok, why = ITAM.drReissue(V)
+check(ok == true, "re-issued under vote: " .. tostring(why))
+eq(ITAM.sealState(V), "sealed", "sealed")
+eq(#ITAM.io.validVotes(fmOf(V), get(V)), 0, "the vote does not count")
+eq(#ITAM.drReport({ pages = { V } }).votes, 1, "and is reported")
+cleanRen()
+'
+
+case_ "Re-issue: the question, the record in drReport and on the detection page" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+decision(D, LINKS, P)
+ITAM.seal(D)
+rename(P, Q)
+put(D, get(D) .. "More\n")
+local confirm0 = ITAM.bar.confirm
+local asked, answer, question = 0, false, nil
+ITAM.bar.confirm = function(q) asked = asked + 1 question = q return answer end
+local before = yaml.stringify(ITAM.io.readSeals())
+local ok, why = ITAM.drReissueAsking(D)
+check(ok == false and why == "cancelled", "Cancel")
+eq(yaml.stringify(ITAM.io.readSeals()), before, "Cancel writes nothing")
+check(has(question, D) and has(question, "as it is now") and has(question, "Revision: Page History"), "the question: " .. tostring(question))
+answer = true
+ok, why = ITAM.drReissueAsking(D)
+check(ok == true, "Yes: " .. tostring(why))
+eq(asked, 2, "one question each time")
+ITAM.bar.confirm = confirm0
+eq(ITAM.bar.confirmOptions(question, D, "Re-issue").options[1].name, "Cancel", "Cancel is first")
+local report = ITAM.drReport({ pages = { D } })
+eq(#report.reissued, 2, "the record in the report")
+eq(report.reissued[1] and report.reissued[1].kind, "manual", "newest first")
+eq(report.reissued[2] and report.reissued[2].kind, "rename", "oldest last")
+-- the page: with a changed decision there is a button
+local pages0 = ITAM.pages
+ITAM.pages = function() return { { name = D } } end
+put(D, get(D) .. "Again\n")
+local html = ITAM.views.drChanged().html.outerHTML
+check(has(html, "Seals issued again"), "the section")
+check(has(html, ">Re-issue</button>"), "the button")
+check(has(html, "rename: Ren/P → Ren/Q"), "the pair of the rename")
+check(has(html, "manual"), "the manual one")
+cleanRen()
+html = ITAM.views.drChanged().html.outerHTML
+ITAM.pages = pages0
+local at = string.find(html, "Seals issued again", 1, true)
+check(at and has(string.sub(html, at, at + 250), "none"), "the empty section says none")
+'
+
 echo
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]

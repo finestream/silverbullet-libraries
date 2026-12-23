@@ -405,7 +405,8 @@ end
 -- Seals
 --
 -- The seals page holds one `yaml` block: `pages` (per page name:
--- sha256, version, sealed, by), `acks` (acknowledgements) and, while a
+-- sha256, version, sealed, by), `acks` (acknowledgements), `reissued`
+-- (the record of the seals issued again, see addReissued) and, while a
 -- run is unfinished, the `journal`. It is a `yaml` block and not
 -- `data`, so nothing is indexed and nothing runs.
 -----------------------------------------------------------------------
@@ -539,14 +540,46 @@ local function journaled(run, describe, change)
 end
 
 -----------------------------------------------------------------------
--- setSeal(run, name, entry)
+-- reissuedOf(data)
+--
+-- The record of the seals issued again (`reissued` of the seals page),
+-- oldest first, as a fresh Lua list (see entriesOf)
+-----------------------------------------------------------------------
+local function reissuedOf(data)
+	local list = {}
+	if type(data.reissued) == "table" then
+		for _, entry in ipairs(data.reissued) do table.insert(list, entry) end
+	end
+	return list
+end
+
+-----------------------------------------------------------------------
+-- addReissued(data, record)
+--
+-- Appends { page, at, by, kind, was, now, renames } to `reissued`:
+-- `kind` is "rename" (the library, after a rename) or "manual" (a
+-- person, ITAM.drReissue), `was` and `now` the old and the new sha256,
+-- `renames` the { from, to } page names that explain a "rename". The
+-- list is no journal: it is kept for good, and no run clears or rewinds
+-- it.
+-----------------------------------------------------------------------
+local function addReissued(data, record)
+	local list = reissuedOf(data)
+	table.insert(list, record)
+	data.reissued = list
+end
+
+-----------------------------------------------------------------------
+-- setSeal(run, name, entry, record)
 --
 -- Sets (or, with nil, removes) the seal of a page; when a run is going
--- the previous entry is journaled with it, in the same write
+-- the previous entry is journaled with it, in the same write. `record`
+-- (optional) goes into `reissued`, in the same write too.
 -----------------------------------------------------------------------
-local function setSeal(run, name, entry)
+local function setSeal(run, name, entry, record)
 	local function apply(data)
 		if entry == nil then data.pages = without(data.pages, name) else data.pages[name] = entry end
+		if record then addReissued(data, record) end
 	end
 	if run then
 		journaled(run, function(data)
@@ -560,24 +593,31 @@ local function setSeal(run, name, entry)
 end
 
 -----------------------------------------------------------------------
--- doSeal(run, name, me)
+-- doSeal(run, name, me, again)
 --
 -- Seals a page: the hash of its text with its version, the time and
--- the person; the entry is read back, a mismatch is an error
+-- the person; the entry is read back, a mismatch is an error.
+--
+-- `again` = { text, kind, was, renames } issues a seal again: only over
+-- `text` (a page that holds another one by now is an error, and nothing
+-- is written), with a record in `reissued` (addReissued).
 -----------------------------------------------------------------------
-local function doSeal(run, name, me)
+local function doSeal(run, name, me, again)
 	local text = readText(name)
 	if not text then error("cannot seal " .. name .. ": the page does not exist") end
+	if again and sha(text) ~= sha(again.text) then error("cannot seal " .. name .. ": the page changed meanwhile") end
 	local fm = parseFrontmatter(text)
 	local by = nil
 	if me then by = me.name end
-	setSeal(run, name, {
-		sha256 = sha(text), version = versionOf(fm),
-		sealed = os.date("%Y-%m-%dT%H:%M:%S"), by = by,
-	})
+	local at = os.date("%Y-%m-%dT%H:%M:%S")
+	local record = nil
+	if again then
+		record = { page = name, at = at, by = by, kind = again.kind, was = again.was, now = sha(text), renames = again.renames }
+	end
+	setSeal(run, name, { sha256 = sha(text), version = versionOf(fm), sealed = at, by = by }, record)
 	local entry = ITAM.sealOf(name)
-	local again = readText(name)
-	if not entry or not again or entry.sha256 ~= sha(again) then
+	local back = readText(name)
+	if not entry or not back or entry.sha256 ~= sha(back) then
 		error("the seal of " .. name .. " does not match what was read back")
 	end
 end
@@ -1858,6 +1898,280 @@ function ITAM.actions.relinkDraft(ctx)
 end
 
 -----------------------------------------------------------------------
+-- Seals issued again
+--
+-- A rename made by a person rewrites the links in the linking pages, so
+-- the text of a sealed decision changes with nothing about the decision
+-- changed. ITAM.renamed (the listener of file:renamed, defined in
+-- bar.lua) seals such a page again when it can prove that the rename is
+-- the only change; ITAM.drReissue is for a person and any other change.
+-- Both leave a record in `reissued` of the seals page.
+-----------------------------------------------------------------------
+
+-----------------------------------------------------------------------
+-- exclusively(work, patient)
+--
+-- Runs `work` as a run does: ITAM.running is set, so that no transition
+-- starts meanwhile and the first-change handler does nothing. While
+-- another run is going nothing happens; with `patient` it is waited for,
+-- ten seconds at most. The flag is tested and set with no call in
+-- between: a call may let other code go on. Afterwards the bar draws
+-- itself again and looks at the open page (ITAM.bar.resume).
+--
+-- Returns: what pcall(work) returns, or false and the reason
+-----------------------------------------------------------------------
+local function exclusively(work, patient)
+	local tries = patient and 40 or 0
+	while ITAM.running do
+		local waited = tries > 0 and pcall(function()
+			js.window.eval("new Promise(function (r) { setTimeout(r, 250); })")
+		end)
+		if not waited then return false, "another run is going" end
+		tries = tries - 1
+	end
+	ITAM.running = true
+	local ok, result = pcall(work)
+	ITAM.running = false
+	pcall(event.dispatch, "itam:refresh", {})
+	if ITAM.bar and ITAM.bar.resume then pcall(ITAM.bar.resume) end
+	return ok, result
+end
+
+-----------------------------------------------------------------------
+-- pagePairs(files)
+--
+-- The data of file:renamed, a list of { from, to } file paths, as the
+-- list of { from, to } page names; other documents are left out
+-----------------------------------------------------------------------
+local function pagePairs(files)
+	local pairsOfPages = {}
+	for _, file in ipairs(files or {}) do
+		local from = string.match(tostring(file.from), "^(.+)%.md$")
+		local to = string.match(tostring(file.to), "^(.+)%.md$")
+		if from and to then table.insert(pairsOfPages, { from = from, to = to }) end
+	end
+	return pairsOfPages
+end
+
+-----------------------------------------------------------------------
+-- diskText(name)
+--
+-- The text of a page as the space has it, also for the open page: a
+-- rename writes the linking pages in the space, and SilverBullet does
+-- not reload the open one, so the editor still holds the text from
+-- before.
+-----------------------------------------------------------------------
+local function diskText(name)
+	if openPage() ~= name then return readText(name) end
+	local ok, text = pcall(space.readPage, name)
+	if ok and type(text) == "string" then return text end
+	return nil
+end
+
+-----------------------------------------------------------------------
+-- undoRenames(text, renames)
+--
+-- Puts the old names of a batch of renames back into the links of a text
+--
+-- Returns: the text, and the list of the renames it holds a link of
+-----------------------------------------------------------------------
+local function undoRenames(text, renames)
+	local copy, used = text, {}
+	for _, pair in ipairs(renames) do
+		local changed, hit = ITAM.relinkText(copy, pair.to, pair.from)
+		if hit then
+			copy = changed
+			table.insert(used, { from = pair.from, to = pair.to })
+		end
+	end
+	return copy, used
+end
+
+-----------------------------------------------------------------------
+-- moveSeals(renames, me)
+--
+-- The sealed pages that were themselves renamed: the seal entry and the
+-- acknowledgements of the old name go to the new one, unless the new
+-- name has an entry (then nothing moves). A page whose text did not
+-- change gets its record here, in the same write.
+--
+-- Returns: the renames that moved an entry, by new name, and the list of
+-- the pages that got their record
+-----------------------------------------------------------------------
+local function moveSeals(renames, me)
+	local data = readSeals()
+	local moved, intact = {}, {}
+	for _, pair in ipairs(renames) do
+		local entry = data.pages[pair.from]
+		if entry and not data.pages[pair.to] then
+			data.pages = without(data.pages, pair.from)
+			data.pages[pair.to] = entry
+			-- what is left of an earlier page of the new name does not count for this one
+			local acks = data.acks[pair.from]
+			data.acks = without(without(data.acks, pair.from), pair.to)
+			if acks then data.acks[pair.to] = acks end
+			moved[pair.to] = pair
+			local text = diskText(pair.to)
+			if text and sha(text) == entry.sha256 then
+				addReissued(data, { page = pair.to, at = os.date("%Y-%m-%dT%H:%M:%S"), by = me and me.name, kind = "rename",
+					was = entry.sha256, now = entry.sha256, renames = { { from = pair.from, to = pair.to } } })
+				table.insert(intact, pair.to)
+			end
+		end
+	end
+	if next(moved) ~= nil then writeSeals(data) end
+	return moved, intact
+end
+
+-----------------------------------------------------------------------
+-- mentions(text, name)
+--
+-- Whether a text links a page in a form relinkText does not rewrite, for
+-- the notification only: a Markdown link, [[^page]], [[page$anchor]], a
+-- link in a data block, or a link by the last part of the name
+-----------------------------------------------------------------------
+local function mentions(text, name)
+	for _, form in ipairs({ { name, "[%[%^%(/]" }, { shortOf(name), "[%[%^%(]" } }) do
+		local encoded = string.gsub(form[1], " ", "%%20")
+		for _, needle in ipairs({ form[1], encoded }) do
+			local from = 1
+			while true do
+				local first, last = string.find(text, needle, from, true)
+				if not first then break end
+				if first > 1 and string.match(string.sub(text, first - 1, first - 1), form[2])
+					and string.match(string.sub(text, last + 1, last + 1), "[%]|#@%$%)%.]") then
+					return true
+				end
+				from = last + 1
+			end
+		end
+	end
+	return false
+end
+
+-----------------------------------------------------------------------
+-- sealRenamed(name, entry, renames, moved, me)
+--
+-- One page with a seal entry after a batch of renames. When its text does
+-- not match the seal, the old names are put back into a copy; only a copy
+-- that has the hash of the seal proves that the renames are the only
+-- change. Then the votes cast on the copy are carried over (carryVotes),
+-- the page is written, and after that sealed, with a record. A page that
+-- is open in the editor and still shows the sealed text takes over the
+-- new one first (editor.reloadPage, which is no change made by a person);
+-- one with a change of its own that is not saved yet is not proven.
+--
+-- Returns: "sealed" (issued again), "left" (does not match, and the
+-- renames concern it) or nil (nothing to do with the renames)
+-----------------------------------------------------------------------
+local function sealRenamed(name, entry, renames, moved, me)
+	local text = diskText(name)
+	if not text or sha(text) == entry.sha256 then return nil end
+	local copy, used = undoRenames(text, renames)
+	local isOpen = openPage() == name
+	local shown = isOpen and sha(editor.getText())
+	if sha(copy) ~= entry.sha256 or (isOpen and shown ~= entry.sha256 and shown ~= sha(text)) then
+		if moved or #used > 0 then return "left" end
+		for _, pair in ipairs(renames) do
+			if mentions(text, pair.to) then return "left" end
+		end
+		return nil
+	end
+	if moved then
+		local known = false
+		for _, pair in ipairs(used) do
+			if pair.from == moved.from then known = true end
+		end
+		if not known then table.insert(used, { from = moved.from, to = moved.to }) end
+	end
+	local after = carryVotes(copy, text)
+	if after ~= text then space.writePage(name, after) end
+	if isOpen then editor.reloadPage() end
+	doSeal(nil, name, me, { text = after, kind = "rename", was = entry.sha256, renames = used })
+	return "sealed"
+end
+
+-----------------------------------------------------------------------
+-- ITAM.renamed(files, opts)
+--
+-- After a rename made in SilverBullet (`files`: the data of file:renamed)
+-- moves the seals of renamed pages (moveSeals) and seals every page again
+-- whose only change is the rewritten link (sealRenamed). Without a
+-- workflow in use it does nothing. opts.me overrides identity.own().
+-- It never raises an error: a page that fails stays *changed*. One
+-- notification names the pages sealed again and those left changed.
+--
+-- Returns: { sealed, left }, lists of page names, and the error if the
+-- work as a whole failed
+-----------------------------------------------------------------------
+function ITAM.renamed(files, opts)
+	local result = { sealed = {}, left = {} }
+	if not active then return result end
+	local ok, err = pcall(function()
+		local renames = pagePairs(files)
+		if #renames == 0 or next(readSeals().pages) == nil then return end
+		local me = opts and opts.me or identity.own()
+		local worked, why = exclusively(function()
+			local moved, intact = moveSeals(renames, me)
+			for _, name in ipairs(intact) do table.insert(result.sealed, name) end
+			local pages = readSeals().pages
+			for _, name in ipairs(sortedKeys(pages)) do
+				local done, outcome = pcall(sealRenamed, name, pages[name], renames, moved[name], me)
+				if not done then
+					print("ITAM: " .. name .. " was not sealed again: " .. tostring(outcome))
+					outcome = "left"
+				end
+				if outcome then table.insert(result[outcome], name) end
+			end
+		end, true)
+		if not worked then error(why) end
+	end)
+	local message = {}
+	if #result.sealed > 0 then table.insert(message, "sealed again after the rename: " .. table.concat(result.sealed, ", ")) end
+	if #result.left > 0 then table.insert(message, "changed since sealed: " .. table.concat(result.left, ", ")) end
+	if not ok then
+		table.insert(message, "the seals were not all looked at after the rename (" .. tostring(err)
+			.. "); the detection page lists what changed")
+	end
+	if #message > 0 then
+		pcall(editor.flashNotification, "ITAM: " .. table.concat(message, "; "),
+			(#result.left > 0 or not ok) and "error" or "info")
+	end
+	if not ok then return result, tostring(err) end
+	return result
+end
+
+-----------------------------------------------------------------------
+-- ITAM.drReissue(name, opts)
+--
+-- Issues the seal of one page again, over its text as it is now: for a
+-- person who has looked at the change. The votes are not carried over:
+-- nobody proved what changed. Adds a record of the kind "manual".
+-- opts.me overrides identity.own(). It does not ask
+-- (ITAM.drReissueAsking does).
+--
+-- Returns: true, or false and the reason
+-----------------------------------------------------------------------
+function ITAM.drReissue(name, opts)
+	if not active then return false, "no workflow is in use" end
+	local me = opts and opts.me or identity.own()
+	-- the checks are made inside, so that what they saw is what is sealed
+	local ok, refused = exclusively(function()
+		local text = readText(name)
+		if not text then return "the page " .. tostring(name) .. " does not exist" end
+		local entry = ITAM.sealOf(name)
+		if not entry then return name .. " has no seal" end
+		local state = parseFrontmatter(text).status
+		if not stateOf(state).sealed then return name .. " is in state " .. tostring(state) .. ", which is not sealed" end
+		if sha(text) == entry.sha256 then return name .. " matches its seal" end
+		doSeal(nil, name, me, { text = text, kind = "manual", was = entry.sha256 })
+		return nil
+	end)
+	if not ok or refused then return false, tostring(refused) end
+	return true
+end
+
+-----------------------------------------------------------------------
 -- The engine
 -----------------------------------------------------------------------
 
@@ -2862,7 +3176,7 @@ command.define {
 ITAM.io = {
 	read = readText, write = writeText, open = openPage, sha = sha, normalise = normalise,
 	frontmatter = parseFrontmatter, state = stateOf,
-	readSeals = readSeals, writeSeals = writeSeals, orderStates = orderStates, validVotes = validVotes,
+	readSeals = readSeals, writeSeals = writeSeals, reissued = reissuedOf, orderStates = orderStates, validVotes = validVotes,
 	votedBy = votedBy, contentHash = contentHash, nameOf = nameOf, version = versionOf, info = infoOf,
 	contains = contains, sortedKeys = sortedKeys, without = without,
 }

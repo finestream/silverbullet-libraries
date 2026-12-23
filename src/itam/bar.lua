@@ -448,6 +448,23 @@ function ITAM.bar.modified()
 	ITAM.bar.load(ITAM.io.open())
 end
 
+-----------------------------------------------------------------------
+-- ITAM.bar.resume()
+--
+-- After ITAM worked outside a transition (ITAM.renamed, ITAM.drReissue):
+-- the handler did nothing meanwhile, so a change a person made to the
+-- open sealed page in that time is handled now, on its own (the rename
+-- does not wait for the answer); otherwise the text kept is read anew
+-----------------------------------------------------------------------
+function ITAM.bar.resume()
+	local name = ITAM.io.open()
+	if not ITAM.bar.quiet and name and ITAM.bar.needsQuestion(name, ITAM.io.read(name)) then
+		js.window.setTimeout(function() ITAM.bar.modified() end, 0)
+		return
+	end
+	ITAM.bar.load(name)
+end
+
 -- After a run that changed or re-sealed the open page, the text kept in memory is the new sealed text
 function ITAM.onRun(name, page)
 	ITAM.bar.load(ITAM.io.open())
@@ -464,6 +481,11 @@ if ITAM.workflow() then
 	event.listen {
 		name = "editor:pageModified",
 		run = function() if not ITAM.bar.quiet then ITAM.bar.modified() end end,
+	}
+	-- a rename made in SilverBullet: the seals follow it (workflow.lua)
+	event.listen {
+		name = "file:renamed",
+		run = function(e) ITAM.renamed(e.data) end,
 	}
 
 	local seen = {}
