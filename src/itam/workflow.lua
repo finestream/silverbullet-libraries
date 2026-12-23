@@ -1591,7 +1591,9 @@ end
 -- cast on `before` now stand on `after`. A vote holds the hash of the
 -- text it was cast on, so without this the rename of another page would
 -- consume the votes of a decision under vote, with no word to anyone.
--- A vote that did not count before does not count after.
+-- A vote that did not count before does not count after. The state of
+-- the page is not looked at: the votes kept on a page that is no longer
+-- under vote follow its text in the same way.
 --
 -- Returns: `after`, with the hash of those votes set to its own
 -----------------------------------------------------------------------
@@ -1640,21 +1642,20 @@ function ITAM.actions.relink(ctx)
 			local before = readText(page.name)
 			if not before then error("cannot change " .. page.name .. ": the page does not exist") end
 			ctx.write(page.name, carryVotes(before, ITAM.setFrontmatter(before, changes)))
+			if page.name == ctx.page then ctx.refresh() end
 			if seals[page.name] then ctx.seal(page.name) end
 		end
 	end
 end
 
 -----------------------------------------------------------------------
--- ITAM.relinkText(text, from, to)
+-- relinkPlain(text, from, to)
 --
--- Rewrites the wiki links to the page `from` in `text` so that they
--- point to `to`; an alias, a header (#) or a position (@) after the name
--- is kept.
+-- Rewrites the wiki links to `from` in a text that holds no code
 --
 -- Returns: the new text, and whether anything changed
 -----------------------------------------------------------------------
-function ITAM.relinkText(text, from, to)
+local function relinkPlain(text, from, to)
 	local hit = false
 	local out = string.gsub(text, "%[%[([^%]]-)%]%]", function(inner)
 		local target, rest = string.match(inner, "^([^|#@]*)(.*)$")
@@ -1666,14 +1667,101 @@ function ITAM.relinkText(text, from, to)
 end
 
 -----------------------------------------------------------------------
+-- relinkLine(line, from, to)
+--
+-- Like relinkPlain for one line, leaving its code spans as they are: a
+-- run of backticks up to the next run of the same length in the line.
+-- A run that is not closed in the line is text, and so is a backtick
+-- after a backslash.
+-----------------------------------------------------------------------
+local function relinkLine(line, from, to)
+	local out, pos, hit = {}, 1, false
+	local function plain(part)
+		local changed, found = relinkPlain(part, from, to)
+		if found then hit = true end
+		table.insert(out, changed)
+	end
+	while true do
+		local open, openEnd = string.find(line, "`+", pos)
+		if not open then break end
+		plain(string.sub(line, pos, open - 1))
+		if open > 1 and string.sub(line, open - 1, open - 1) == "\\" then
+			-- an escaped backtick opens nothing: it is text, and the search goes on after it
+			table.insert(out, "`")
+			pos = open + 1
+		else
+			local closeEnd, search = nil, openEnd + 1
+			while true do
+				local a, b = string.find(line, "`+", search)
+				if not a then break end
+				if b - a == openEnd - open then
+					closeEnd = b
+					break
+				end
+				search = b + 1
+			end
+			local last = closeEnd or openEnd
+			table.insert(out, string.sub(line, open, last))
+			pos = last + 1
+		end
+	end
+	plain(string.sub(line, pos))
+	return table.concat(out), hit
+end
+
+-----------------------------------------------------------------------
+-- ITAM.relinkText(text, from, to)
+--
+-- Rewrites the wiki links to the page `from` in `text` so that they
+-- point to `to`; an alias, a header (#) or a position (@) after the name
+-- is kept. A link inside code is left as it is, as SilverBullet does not
+-- take it for a link either: a fenced block (``` or ~~~, up to a fence
+-- of the same kind and at least that length) and a code span within a
+-- line. A code span that runs over several lines and a fence inside a
+-- quote (> ```) are not recognised: a link there is rewritten.
+--
+-- Returns: the new text, and whether anything changed
+-----------------------------------------------------------------------
+function ITAM.relinkText(text, from, to)
+	if not string.find(text, "`", 1, true) and not string.find(text, "~~~", 1, true) then
+		return relinkPlain(text, from, to)
+	end
+	local out, hit, pos, fence = {}, false, 1, nil
+	while pos <= #text do
+		local stop = string.find(text, "\n", pos, true)
+		local line = string.sub(text, pos, stop or #text)
+		pos = (stop or #text) + 1
+		-- a fence is indented by three spaces at most; deeper is text here
+		local marker = string.match(line, "^ ? ? ?(```+)[^`]*$") or string.match(line, "^ ? ? ?(~~~+)")
+		if fence then
+			if marker and string.sub(marker, 1, 1) == string.sub(fence, 1, 1) and #marker >= #fence
+				and string.match(line, "^ ? ? ?[`~]+%s*$") then
+				fence = nil
+			end
+		elseif marker then
+			fence = marker
+		else
+			local found
+			line, found = relinkLine(line, from, to)
+			if found then hit = true end
+		end
+		table.insert(out, line)
+	end
+	return table.concat(out), hit
+end
+
+-----------------------------------------------------------------------
 -- ITAM.actions.relinkDraft
 --
 -- After a move (accept): every page that links the old name, in its
--- text or its frontmatter, now links the new one; the other decisions'
--- sealed pages that are changed this way are sealed again, and the
--- votes cast on a decision under vote are carried over (carryVotes).
--- Read from the space, not from the index, which lags behind a write.
--- Links to the page in force are not touched: it keeps its name.
+-- text or its frontmatter, now links the new one, the moved page itself
+-- included; the other decisions' sealed pages that are changed this way
+-- are sealed again, and the votes cast on a decision under vote are
+-- carried over (carryVotes). Every page of the space is read, and from
+-- the space, not from the index: the index lags behind a write and is
+-- empty while it is rebuilt, and a link it does not hold would keep the
+-- name of a page that is gone, with no word to anyone. Links to the
+-- page in force are not touched: it keeps its name.
 -----------------------------------------------------------------------
 function ITAM.actions.relinkDraft(ctx)
 	if not ctx.moved then return end
@@ -1682,13 +1770,14 @@ function ITAM.actions.relinkDraft(ctx)
 	local sealsPage = ITAM.config().dr.seals
 	for _, page in ipairs(space.listPages()) do
 		local name = page.name
-		if name ~= from and name ~= to and name ~= sealsPage then
+		if name ~= from and name ~= sealsPage then
 			local text = readText(name)
 			if text and string.find(text, from, 1, true) then
 				local changed, hit = ITAM.relinkText(text, from, to)
 				if hit then
 					ctx.write(name, carryVotes(text, changed))
-					if seals[name] then ctx.seal(name) end
+					if name == ctx.page then ctx.refresh() end
+					if seals[name] and name ~= ctx.page then ctx.seal(name) end
 				end
 			end
 		end

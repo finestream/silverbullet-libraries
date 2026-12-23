@@ -537,8 +537,11 @@ case_ "accept rewrites the links to the draft; the votes on another decision und
 clean("RlA")
 clean("RlB")
 wipe("RelinkNote")
-local A, B, NOTE = "Decision/Drafts/RlA", "Decision/Drafts/RlB", "RelinkNote"
-put(A, draftText())
+wipe("RelinkCode")
+local A, B, NOTE, CODE = "Decision/Drafts/RlA", "Decision/Drafts/RlB", "RelinkNote", "RelinkCode"
+put(A, draftText() .. "See [[Decision/Drafts/RlA]] itself.\n")
+local inCode = "In code: `[[Decision/Drafts/RlA]]`\n\n```\n[[Decision/Drafts/RlA]]\n```\n"
+put(CODE, inCode)
 put(B, draftText("@" .. ME .. ", @bob", "related: \"[[Decision/Drafts/RlA]]\"\n"))
 put(NOTE, "See [[Decision/Drafts/RlA|the draft]] and [[Decision/Drafts/RlA#Title]], not [[Decision/Drafts/RlAx]].\n")
 local ok, why = run(B, "submit")
@@ -555,6 +558,9 @@ check(ok, "approve A: " .. tostring(why))
 eq(get(A), nil, "A left the drafts")
 check(get("Decision/Approved/RlA") ~= nil, "A is accepted")
 eq(get(NOTE), "See [[Decision/Approved/RlA|the draft]] and [[Decision/Approved/RlA#Title]], not [[Decision/Drafts/RlAx]].\n", "links in a text, alias and header kept")
+eq(get(CODE), inCode, "a link inside code is left as it is")
+check(string.find(get("Decision/Approved/RlA"), "See [[Decision/Approved/RlA]] itself.", 1, true) ~= nil, "the link of the page to itself")
+eq(ITAM.sealState("Decision/Approved/RlA"), "sealed", "the accepted page is sealed with its rewritten text")
 check(get(B) ~= before, "B was rewritten")
 check(string.find(get(B), "[[Decision/Approved/RlA]]", 1, true) ~= nil, "the link in the frontmatter of B")
 eq(fmOf(B).status, "proposed", "B is still under vote")
@@ -567,6 +573,78 @@ check(get("Decision/Approved/RlB") ~= nil, "B is accepted with the first vote an
 clean("RlA")
 clean("RlB")
 wipe(NOTE)
+wipe(CODE)
+'
+
+case_ "relinkText: alias, header and position are kept; code spans and fenced blocks are left alone" '
+local function t(label, text, want)
+	local got, hit = ITAM.relinkText(text, "D/A", "P/A")
+	eq(got, want, label)
+	eq(hit, text ~= want, label .. ", changed")
+end
+t("plain", "x [[D/A]] [[D/A|al]] [[D/A#H]] [[D/Ax]]\n", "x [[P/A]] [[P/A|al]] [[P/A#H]] [[D/Ax]]\n")
+t("code span", "a `[[D/A]]` b [[D/A]] ``c ` [[D/A]]`` [[D/A@3]]", "a `[[D/A]]` b [[P/A]] ``c ` [[D/A]]`` [[P/A@3]]")
+t("a backtick that is not closed", "a ` b [[D/A]]\n[[D/A]]", "a ` b [[P/A]]\n[[P/A]]")
+t("fence", "[[D/A]]\n```lua\n[[D/A]]\n```\n[[D/A]]\n", "[[P/A]]\n```lua\n[[D/A]]\n```\n[[P/A]]\n")
+t("tilde fence", "~~~\n[[D/A]]\n```\n[[D/A]]\n~~~\n[[D/A]]", "~~~\n[[D/A]]\n```\n[[D/A]]\n~~~\n[[P/A]]")
+t("longer fence", "````\n```\n[[D/A]]\n```\n[[D/A]]\n````\n[[D/A]]\n", "````\n```\n[[D/A]]\n```\n[[D/A]]\n````\n[[P/A]]\n")
+t("CRLF", "[[D/A]]\r\n```\r\n[[D/A]]\r\n```\r\n[[D/A]]\r\n", "[[P/A]]\r\n```\r\n[[D/A]]\r\n```\r\n[[P/A]]\r\n")
+t("three backticks within a line", "```[[D/A]]``` and [[D/A]]\n[[D/A]]\n", "```[[D/A]]``` and [[P/A]]\n[[P/A]]\n")
+t("an escaped backtick", "a \\` [[D/A]] ` [[D/A]]` [[D/A]]", "a \\` [[P/A]] ` [[D/A]]` [[P/A]]")
+t("a fence indented by four spaces is text", "    ```\n[[D/A]]\n", "    ```\n[[P/A]]\n")
+t("a fence indented by three", "   ```\n[[D/A]]\n   ```\n[[D/A]]\n", "   ```\n[[D/A]]\n   ```\n[[P/A]]\n")
+t("nothing to do", "nothing `here`\n", "nothing `here`\n")
+t("empty", "", "")
+'
+
+case_ "retire rewrites the links of the other decisions; a vote that counted still counts, one that did not does not" '
+clean("RlD")
+clean("RlC")
+clean("RlE")
+local D, C, E = "Decision/Drafts/RlD", "Decision/Drafts/RlC", "Decision/Drafts/RlE"
+put(D, draftText())
+local ok, why = run(D, "submit")
+check(ok, "submit D: " .. tostring(why))
+ok, why = run(D, "approve")
+check(ok, "approve D: " .. tostring(why))
+D = "Decision/Approved/RlD"
+check(get(D) ~= nil, "D is accepted")
+for _, name in ipairs({ C, E }) do
+	put(name, draftText("@" .. ME .. ", @bob", "related: \"[[Decision/Approved/RlD]]\"\n"))
+	ok, why = run(name, "submit")
+	check(ok, "submit " .. name .. ": " .. tostring(why))
+	ok, why = run(name, "approve")
+	check(ok, "approve " .. name .. ": " .. tostring(why))
+end
+-- the text of E changes after the vote: that vote no longer counts
+put(E, (string.gsub(get(E), "Body", "Another body")))
+eq(#ITAM.io.validVotes(fmOf(C), get(C)), 1, "the vote on C counts")
+eq(#ITAM.io.validVotes(fmOf(E), get(E)), 0, "the vote on E does not")
+-- relink reads the decisions from the index: wait until it holds both links
+local indexed, started = false, os.time()
+while os.time() - started < 60 do
+	local n = 0
+	for _, page in ipairs(ITAM.pages("dr")) do
+		if (page.name == C or page.name == E) and page.status == "proposed" and page.related ~= nil then n = n + 1 end
+	end
+	if n == 2 then indexed = true break end
+	get(C)
+end
+check(indexed, "the index holds C and E")
+ok, why = run(D, "retire")
+check(ok, "retire D: " .. tostring(why))
+check(get("Decision/Archive/RlD v1") ~= nil, "D is in the archive")
+for _, name in ipairs({ C, E }) do
+	check(string.find(get(name), "[[Decision/Archive/RlD v1]]", 1, true) ~= nil, "the link of " .. name)
+	eq(fmOf(name).status, "proposed", name .. " is still under vote")
+	eq(votes(name), 1, "the vote is still on " .. name)
+end
+eq(ITAM.sealState(C), "sealed", "C is sealed again")
+eq(#ITAM.io.validVotes(fmOf(C), get(C)), 1, "the vote on C still counts")
+eq(#ITAM.io.validVotes(fmOf(E), get(E)), 0, "the vote on E still does not")
+clean("RlD")
+clean("RlC")
+clean("RlE")
 '
 
 case_ "built-in actions on their own" '
