@@ -2180,6 +2180,23 @@ describeAction("moveTo", function(folder) return { folder = folder, label = labe
 describeAction("copyToDraft", function(folder) return { folder = folder } end)
 table.insert(ITAM.actionInfo, { ITAM.actions.clearVotes, { kind = "clearVotes", label = "clearVotes" } })
 describeAction("inform", function(role) return { role = role or "informed", label = labelOf("inform", role or "informed") } end)
+table.insert(ITAM.actionInfo, { ITAM.actions.assignId, { kind = "assignId", label = "assignId" } })
+
+-----------------------------------------------------------------------
+-- ITAM.assigningId(fn)
+--
+-- Marks an action of the space as one that assigns the `id` (it calls
+-- ITAM.actions.assignId, or sets the id itself), so that a workflow
+-- using it starts its drafts without one (ITAM.drAssignsId). A function
+-- cannot be looked into: without the mark the template New Decision
+-- would fill in a number that the run never handed out.
+--
+-- Returns: fn
+-----------------------------------------------------------------------
+function ITAM.assigningId(fn)
+	table.insert(ITAM.actionInfo, { fn, { kind = "assignId" } })
+	return fn
+end
 
 -----------------------------------------------------------------------
 -- ITAM.conditionLabel(fn), ITAM.actionLabel(fn), ITAM.infoOfAction(fn)

@@ -93,14 +93,16 @@ end
 -- ITAM.drAssignsId()
 --
 -- Whether the workflow hands out the `id` itself: one of its transitions
--- runs ITAM.actions.assignId (submit, in the default workflow)
+-- runs ITAM.actions.assignId (submit, in the default workflow) or an
+-- action of the space marked with ITAM.assigningId
 -----------------------------------------------------------------------
 function ITAM.drAssignsId()
 	local workflow = ITAM.workflow()
 	if not workflow then return false end
 	for _, transition in ipairs(workflow.transitions) do
 		for _, action in ipairs(transition.actions or {}) do
-			if action == ITAM.actions.assignId then return true end
+			local info = ITAM.infoOfAction(action)
+			if info and info.kind == "assignId" then return true end
 		end
 	end
 	return false

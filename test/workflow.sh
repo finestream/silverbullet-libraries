@@ -489,6 +489,20 @@ use({ states = { a = {}, b = { sealed = true, inForce = true } }, transitions = 
 eq(ITAM.drSuggestedName(), "Mine/Work/", "other folders, no assignId")
 eq(ITAM.drAssignsId(), false, "this workflow assigns no id")
 eq(ITAM.drIdLine(), idLine(), "id line with a workflow that has no assignId")
+-- an action of the space that calls assignId: found only when it is marked
+local wrapped = function(ctx) ITAM.actions.assignId(ctx) end
+use({ states = { a = {}, b = { sealed = true, inForce = true } }, transitions = {
+	{ name = "go", from = "a", to = "b", actions = { wrapped } } } })
+eq(ITAM.drAssignsId(), false, "an unmarked function is not looked into")
+eq(ITAM.drIdLine(), idLine(), "id line with an unmarked action")
+local marked = ITAM.assigningId(wrapped)
+eq(marked, wrapped, "assigningId returns the function")
+use({ states = { a = {}, b = { sealed = true, inForce = true } }, transitions = {
+	{ name = "go", from = "a", to = "b", actions = { marked } } } })
+eq(ITAM.drAssignsId(), true, "a marked action of the space assigns the id")
+eq(ITAM.drIdLine(), "", "no id with a marked action of the space")
+eq(ITAM.actionLabel(marked), "custom", "the mark gives no label")
+eq(ITAM.actionLabel(ITAM.actions.assignId), "assignId", "the label of assignId")
 -- the draft-making transition has no copyToDraft: not the folder of a later one
 use({ states = { a = {}, b = { sealed = true, inForce = true } }, transitions = {
 	{ name = "reopen", from = "b", to = "a" },
