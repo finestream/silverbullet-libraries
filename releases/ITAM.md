@@ -642,12 +642,19 @@ shows what changed anyway.
 **Links.** Two transitions rewrite links when a page moves. **accept** (`relinkDraft`)
 rewrites every link to the draft's name, in any page's text or frontmatter
 (`[[Decision/Drafts/X]]`; an alias, header or position is kept), so that it
-points to `Decision/Approved/X`; links to the page in force already point to
-that name and stay. **retire** (`relink`) rewrites the `dependsOn`, `related` and
-`supersedes` of the other decisions to the archive copy, and nothing else. A
-sealed page changed this way is sealed again, and the votes already cast on a
-decision under vote are carried over to the rewritten text: the rename of
-another page does not make anyone vote again. **toDraft** and **rejected** rewrite
+points to `Decision/Approved/X`, in the accepted page itself too; links to the
+page in force already point to that name and stay. A link inside code (a code
+span, a fenced block, also one indented in a list or inside a quote) is not a
+link and is left as it is; a link whose alias holds a code span is a link.
+Where it is not clear whether a link is in code, it is rewritten: a link left
+behind would point to a page that is gone. Accept reads every page of the
+space for this, and not the index: the index lags behind a write, and it may
+hold a page without its links (a page with conflict markers), so a link to the
+draft would be left behind. **retire** (`relink`) rewrites the `dependsOn`,
+`related` and `supersedes` of the other decisions to the archive copy, and
+nothing else. A sealed page changed this way is sealed again, and the votes
+already cast on a decision under vote are carried over to the rewritten text:
+the rename of another page does not make anyone vote again. **toDraft** and **rejected** rewrite
 nothing: the archive copy of the page under vote has its own versioned name, and
 the old name is taken by the next draft (toDraft, so the links follow the
 decision) or is free (rejected). No other transition moves a page.
@@ -3538,7 +3545,9 @@ end
 -- cast on `before` now stand on `after`. A vote holds the hash of the
 -- text it was cast on, so without this the rename of another page would
 -- consume the votes of a decision under vote, with no word to anyone.
--- A vote that did not count before does not count after.
+-- A vote that did not count before does not count after. The state of
+-- the page is not looked at: the votes kept on a page that is no longer
+-- under vote follow its text in the same way.
 --
 -- Returns: `after`, with the hash of those votes set to its own
 -----------------------------------------------------------------------
@@ -3587,21 +3596,20 @@ function ITAM.actions.relink(ctx)
 			local before = readText(page.name)
 			if not before then error("cannot change " .. page.name .. ": the page does not exist") end
 			ctx.write(page.name, carryVotes(before, ITAM.setFrontmatter(before, changes)))
+			if page.name == ctx.page then ctx.refresh() end
 			if seals[page.name] then ctx.seal(page.name) end
 		end
 	end
 end
 
 -----------------------------------------------------------------------
--- ITAM.relinkText(text, from, to)
+-- relinkPlain(text, from, to)
 --
--- Rewrites the wiki links to the page `from` in `text` so that they
--- point to `to`; an alias, a header (#) or a position (@) after the name
--- is kept.
+-- Rewrites the wiki links to `from` in a text that holds no code
 --
 -- Returns: the new text, and whether anything changed
 -----------------------------------------------------------------------
-function ITAM.relinkText(text, from, to)
+local function relinkPlain(text, from, to)
 	local hit = false
 	local out = string.gsub(text, "%[%[([^%]]-)%]%]", function(inner)
 		local target, rest = string.match(inner, "^([^|#@]*)(.*)$")
@@ -3613,14 +3621,174 @@ function ITAM.relinkText(text, from, to)
 end
 
 -----------------------------------------------------------------------
+-- relinkSpans(text, from, to)
+--
+-- Like relinkPlain for a paragraph (some lines with no empty line among
+-- them), leaving its code spans as they are: a run of backticks up to
+-- the next run of the same length, in the same line or a later one of
+-- the paragraph. A run that is not closed in the paragraph is text, and
+-- so is a backtick after a backslash. The text is read from left to
+-- right and what starts first wins, as in SilverBullet: a link whose
+-- alias holds a code span is a link, and is rewritten. A link does not
+-- run over a line end.
+-----------------------------------------------------------------------
+local function relinkSpans(text, from, to)
+	local out, pos, hit = {}, 1, false
+	while pos <= #text do
+		local link = string.find(text, "[[", pos, true)
+		local tick, tickEnd = string.find(text, "`+", pos)
+		if not link and not tick then break end
+		if link and (not tick or link < tick) then
+			table.insert(out, string.sub(text, pos, link - 1))
+			local close = string.find(text, "]]", link + 2, true)
+			local inner = close and string.sub(text, link + 2, close - 1)
+			if inner and not string.find(inner, "]", 1, true) and not string.find(inner, "\n", 1, true) then
+				local target, rest = string.match(inner, "^([^|#@]*)(.*)$")
+				if target == from then
+					hit = true
+					inner = to .. rest
+				end
+				table.insert(out, "[[" .. inner .. "]]")
+				pos = close + 2
+			else
+				table.insert(out, "[[")
+				pos = link + 2
+			end
+		else
+			table.insert(out, string.sub(text, pos, tick - 1))
+			if tick > 1 and string.sub(text, tick - 1, tick - 1) == "\\" then
+				-- an escaped backtick opens nothing: it is text, and the search goes on after it
+				table.insert(out, "`")
+				pos = tick + 1
+			else
+				local closeEnd, search = nil, tickEnd + 1
+				while true do
+					local a, b = string.find(text, "`+", search)
+					if not a then break end
+					if b - a == tickEnd - tick then
+						closeEnd = b
+						break
+					end
+					search = b + 1
+				end
+				local last = closeEnd or tickEnd
+				table.insert(out, string.sub(text, tick, last))
+				pos = last + 1
+			end
+		end
+	end
+	table.insert(out, string.sub(text, pos))
+	return table.concat(out), hit
+end
+
+-----------------------------------------------------------------------
+-- ITAM.relinkText(text, from, to)
+--
+-- Rewrites the wiki links to the page `from` in `text` so that they
+-- point to `to`; an alias, a header (#) or a position (@) after the name
+-- is kept. A link inside code is left as it is, as SilverBullet does not
+-- take it for a link either: a fenced block (``` or ~~~ at the start
+-- of a line, indented or not, also inside a quote, up to a fence of the
+-- same kind and at least that length, or the end of the quote) and a
+-- code span, which may run over the lines of a paragraph but not into a
+-- list item, a heading, a row of a table or another line of the
+-- frontmatter. Where it is not clear whether a link is in code, it is
+-- rewritten: a link left behind points to a page that is gone.
+--
+-- Returns: the new text, and whether anything changed
+-----------------------------------------------------------------------
+function ITAM.relinkText(text, from, to)
+	if not string.find(text, "`", 1, true) and not string.find(text, "~~~", 1, true) then
+		return relinkPlain(text, from, to)
+	end
+	local out, hit, pos = {}, false, 1
+	local paragraph, depthBefore = {}, 0
+	local fence, fenceDepth = nil, 0
+	local first, frontmatter = true, false
+	-- the lines gathered so far are one paragraph: its code spans end with it
+	local function flush()
+		if #paragraph == 0 then return end
+		local changed, found = relinkSpans(table.concat(paragraph), from, to)
+		if found then hit = true end
+		table.insert(out, changed)
+		paragraph = {}
+	end
+	while pos <= #text do
+		local stop = string.find(text, "\n", pos, true)
+		local line = string.sub(text, pos, stop or #text)
+		pos = (stop or #text) + 1
+		-- the line without the markers of a quote (> ), and how many there were
+		local bare, depth = line, 0
+		while string.match(bare, "^[ \t]*>") do
+			bare = string.sub(bare, #string.match(bare, "^[ \t]*>") + 1)
+			depth = depth + 1
+		end
+		-- a fence opened inside a quote ends with the quote
+		if fence and depth < fenceDepth then fence = nil end
+		-- any indentation: a fenced block inside a list item is indented with it
+		local marker = string.match(bare, "^[ \t]*(```+)[^`]*$") or string.match(bare, "^[ \t]*(~~~+)")
+		local rule = string.match(bare, "^%-%-%-+%s*$") ~= nil
+		if fence then
+			if marker and string.sub(marker, 1, 1) == string.sub(fence, 1, 1) and #marker >= #fence
+				and string.match(bare, "^[ \t]*[`~]+%s*$") then
+				fence = nil
+			end
+			table.insert(out, line)
+		elseif first and rule and (string.find(text, "\n%-%-%-+[ \t]*\r?\n", pos - 1)
+			or string.find(text, "\n%-%-%-+[ \t]*$", pos - 1)) then
+			-- frontmatter only when it is closed, by a line the pattern of `rule` takes; a first line
+			-- --- with nothing closing it is a rule
+			frontmatter = true
+			table.insert(out, line)
+		elseif frontmatter then
+			-- every line of the frontmatter on its own: a value does not go on in the next key
+			if rule then frontmatter = false end
+			local changed, found = relinkSpans(line, from, to)
+			if found then hit = true end
+			table.insert(out, changed)
+		elseif marker then
+			flush()
+			fence, fenceDepth = marker, depth
+			table.insert(out, line)
+		elseif string.match(bare, "^%s*$") then
+			flush()
+			table.insert(out, line)
+		else
+			-- a paragraph ends where another block starts: a list item, a heading, a row of a table, a
+			-- rule, a quote that starts or ends. Only a line that goes on with the paragraph may close a
+			-- code span opened above it.
+			-- (one to six # and a space: a line that starts with a #tag is no heading)
+			local alone = string.match(bare, "^%s*##?#?#?#?#?%s") or string.match(bare, "^%s*|")
+				or string.match(bare, "^%s*[-*_][-*_ \t]*%s*$")
+			if alone or depth ~= depthBefore or string.match(bare, "^%s*[-*+]%s")
+				or string.match(bare, "^%s*%d+[.)]%s") then
+				flush()
+			end
+			table.insert(paragraph, line)
+			-- a heading, a row of a table and a rule are one line: nothing goes on after them
+			if alone then flush() end
+		end
+		depthBefore = depth
+		first = false
+	end
+	flush()
+	return table.concat(out), hit
+end
+
+-----------------------------------------------------------------------
 -- ITAM.actions.relinkDraft
 --
 -- After a move (accept): every page that links the old name, in its
--- text or its frontmatter, now links the new one; the other decisions'
--- sealed pages that are changed this way are sealed again, and the
--- votes cast on a decision under vote are carried over (carryVotes).
--- Read from the space, not from the index, which lags behind a write.
--- Links to the page in force are not touched: it keeps its name.
+-- text or its frontmatter, now links the new one, the moved page itself
+-- included; the other decisions' sealed pages that are changed this way
+-- are sealed again, and the votes cast on a decision under vote are
+-- carried over (carryVotes). Every page of the space is read, and from
+-- the space, not from the index. The index cannot say which pages need
+-- no reading: it lags behind a write, is empty while it is rebuilt, and
+-- may hold a page with its time of change and without its links (a page
+-- with conflict markers, a page whose indexing failed). A link it does
+-- not hold would keep the name of a page that is gone, with no word to
+-- anyone. Links to the page in force are not touched: it keeps its name.
 -----------------------------------------------------------------------
 function ITAM.actions.relinkDraft(ctx)
 	if not ctx.moved then return end
@@ -3629,13 +3797,14 @@ function ITAM.actions.relinkDraft(ctx)
 	local sealsPage = ITAM.config().dr.seals
 	for _, page in ipairs(space.listPages()) do
 		local name = page.name
-		if name ~= from and name ~= to and name ~= sealsPage then
+		if name ~= from and name ~= sealsPage then
 			local text = readText(name)
 			if text and string.find(text, from, 1, true) then
 				local changed, hit = ITAM.relinkText(text, from, to)
 				if hit then
 					ctx.write(name, carryVotes(text, changed))
-					if seals[name] then ctx.seal(name) end
+					if name == ctx.page then ctx.refresh() end
+					if seals[name] and name ~= ctx.page then ctx.seal(name) end
 				end
 			end
 		end
