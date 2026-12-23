@@ -551,15 +551,6 @@ check(ok, "approve B: " .. tostring(why))
 eq(fmOf(B).status, "proposed", "B waits for the second vote")
 eq(#ITAM.io.validVotes(fmOf(B), get(B)), 1, "one vote counts on B")
 local before = get(B)
--- a page outside the folders of the workflow is found through the index: wait until it holds the link
-local linked = false
-for _ = 1, 600 do
-	local old = A
-	local found = query[[from l = index.tag("link") where l.toPage == old and l.page == "RelinkNote"]]
-	if #found > 0 then linked = true break end
-	get(NOTE)
-end
-check(linked, "the index holds the link of the note")
 ok, why = run(A, "submit")
 check(ok, "submit A: " .. tostring(why))
 ok, why = run(A, "approve")
@@ -599,6 +590,9 @@ t("tilde fence", "~~~\n[[D/A]]\n```\n[[D/A]]\n~~~\n[[D/A]]", "~~~\n[[D/A]]\n```\
 t("longer fence", "````\n```\n[[D/A]]\n```\n[[D/A]]\n````\n[[D/A]]\n", "````\n```\n[[D/A]]\n```\n[[D/A]]\n````\n[[P/A]]\n")
 t("CRLF", "[[D/A]]\r\n```\r\n[[D/A]]\r\n```\r\n[[D/A]]\r\n", "[[P/A]]\r\n```\r\n[[D/A]]\r\n```\r\n[[P/A]]\r\n")
 t("three backticks within a line", "```[[D/A]]``` and [[D/A]]\n[[D/A]]\n", "```[[D/A]]``` and [[P/A]]\n[[P/A]]\n")
+t("an escaped backtick", "a \\` [[D/A]] ` [[D/A]]` [[D/A]]", "a \\` [[P/A]] ` [[D/A]]` [[P/A]]")
+t("a fence indented by four spaces is text", "    ```\n[[D/A]]\n", "    ```\n[[P/A]]\n")
+t("a fence indented by three", "   ```\n[[D/A]]\n   ```\n[[D/A]]\n", "   ```\n[[D/A]]\n   ```\n[[P/A]]\n")
 t("nothing to do", "nothing `here`\n", "nothing `here`\n")
 t("empty", "", "")
 '
@@ -627,8 +621,8 @@ put(E, (string.gsub(get(E), "Body", "Another body")))
 eq(#ITAM.io.validVotes(fmOf(C), get(C)), 1, "the vote on C counts")
 eq(#ITAM.io.validVotes(fmOf(E), get(E)), 0, "the vote on E does not")
 -- relink reads the decisions from the index: wait until it holds both links
-local indexed = false
-for _ = 1, 600 do
+local indexed, started = false, os.time()
+while os.time() - started < 60 do
 	local n = 0
 	for _, page in ipairs(ITAM.pages("dr")) do
 		if (page.name == C or page.name == E) and page.status == "proposed" and page.related ~= nil then n = n + 1 end

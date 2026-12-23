@@ -626,11 +626,11 @@ rewrites every link to the draft's name, in any page's text or frontmatter
 (`[[Decision/Drafts/X]]`; an alias, header or position is kept), so that it
 points to `Decision/Approved/X`, in the accepted page itself too; links to the
 page in force already point to that name and stay. A link inside code (a code
-span, a fenced block) is not a link and is left as it is. Accept does not read
-the whole space: it reads the pages the index lists with a link to the draft,
-the pages in the folders the workflow names and the sealed pages. A page
-elsewhere whose link was written a moment before the accept, before the index
-took it up, keeps the old name. **retire** (`relink`) rewrites the `dependsOn`, `related` and
+span within a line, a fenced block) is not a link and is left as it is; a code
+span that runs over several lines and a fence inside a quote (`> ```) are not
+recognised, and a link there is rewritten. Accept reads every page of the space
+for this, and not the index, which lags behind a write: no link to the draft is
+left behind. **retire** (`relink`) rewrites the `dependsOn`, `related` and
 `supersedes` of the other decisions to the archive copy, and nothing else. A
 sealed page changed this way is sealed again, and the votes already cast on a
 decision under vote are carried over to the rewritten text: the rename of
