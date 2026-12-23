@@ -1667,16 +1667,17 @@ local function relinkPlain(text, from, to)
 end
 
 -----------------------------------------------------------------------
--- relinkLine(line, from, to)
+-- relinkSpans(text, from, to)
 --
--- Like relinkPlain for one line, leaving its code spans as they are: a
--- run of backticks up to the next run of the same length in the line.
--- A run that is not closed in the line is text, and so is a backtick
--- after a backslash. The line is read from left to right and what
--- starts first wins, as in SilverBullet: a link whose alias holds a
--- code span is a link, and is rewritten.
+-- Like relinkPlain for a paragraph (some lines with no empty line among
+-- them), leaving its code spans as they are: a run of backticks up to
+-- the next run of the same length, in the same line or a later one of
+-- the paragraph. A run that is not closed in the paragraph is text, and
+-- so is a backtick after a backslash. The text is read from left to
+-- right and what starts first wins, as in SilverBullet: a link whose
+-- alias holds a code span is a link, and is rewritten.
 -----------------------------------------------------------------------
-local function relinkLine(line, from, to)
+local function relinkSpans(line, from, to)
 	local out, pos, hit = {}, 1, false
 	while pos <= #line do
 		local link = string.find(line, "[[", pos, true)
@@ -1732,9 +1733,9 @@ end
 -- point to `to`; an alias, a header (#) or a position (@) after the name
 -- is kept. A link inside code is left as it is, as SilverBullet does not
 -- take it for a link either: a fenced block (``` or ~~~ at the start
--- of a line, indented or not, up to a fence of the same kind and at
--- least that length) and a code span within a line. A code span that runs over several lines and a fence inside a
--- quote (> ```) are not recognised: a link there is rewritten.
+-- of a line, indented or not, also inside a quote, up to a fence of the
+-- same kind and at least that length) and a code span, which may run
+-- over the lines of a paragraph.
 --
 -- Returns: the new text, and whether anything changed
 -----------------------------------------------------------------------
@@ -1742,28 +1743,90 @@ function ITAM.relinkText(text, from, to)
 	if not string.find(text, "`", 1, true) and not string.find(text, "~~~", 1, true) then
 		return relinkPlain(text, from, to)
 	end
-	local out, hit, pos, fence = {}, false, 1, nil
+	local out, hit, pos, fence, paragraph = {}, false, 1, nil, {}
+	-- the lines gathered so far are one paragraph: its code spans end with it
+	local function flush()
+		if #paragraph == 0 then return end
+		local changed, found = relinkSpans(table.concat(paragraph), from, to)
+		if found then hit = true end
+		table.insert(out, changed)
+		paragraph = {}
+	end
 	while pos <= #text do
 		local stop = string.find(text, "\n", pos, true)
 		local line = string.sub(text, pos, stop or #text)
 		pos = (stop or #text) + 1
-		-- any indentation: a fenced block inside a list item is indented with it
-		local marker = string.match(line, "^[ \t]*(```+)[^`]*$") or string.match(line, "^[ \t]*(~~~+)")
+		-- without the markers of a quote (> ), and any indentation: a fenced block inside a list item is indented with it
+		local bare = line
+		while string.match(bare, "^[ \t]*>") do bare = string.gsub(bare, "^[ \t]*>", "", 1) end
+		local marker = string.match(bare, "^[ \t]*(```+)[^`]*$") or string.match(bare, "^[ \t]*(~~~+)")
 		if fence then
 			if marker and string.sub(marker, 1, 1) == string.sub(fence, 1, 1) and #marker >= #fence
-				and string.match(line, "^[ \t]*[`~]+%s*$") then
+				and string.match(bare, "^[ \t]*[`~]+%s*$") then
 				fence = nil
 			end
+			table.insert(out, line)
 		elseif marker then
+			flush()
 			fence = marker
+			table.insert(out, line)
+		elseif string.match(bare, "^%s*$") then
+			flush()
+			table.insert(out, line)
 		else
-			local found
-			line, found = relinkLine(line, from, to)
-			if found then hit = true end
+			table.insert(paragraph, line)
 		end
-		table.insert(out, line)
 	end
+	flush()
 	return table.concat(out), hit
+end
+
+-----------------------------------------------------------------------
+-- relinkCandidates(from, to, seals)
+--
+-- The pages relinkDraft reads for a link to `from`, so that an accept
+-- does not read every page of the space. Read are:
+--   * the pages the index lists with a link to `from`;
+--   * the pages the index is behind on: the listing of the space gives
+--     each page its time of change and the index the time it knows, so a
+--     page that is not in the index, or with another time there (written
+--     a moment ago, or the index is being rebuilt), is read. No clock is
+--     compared;
+--   * the sealed pages, the page of the run and the page open in the
+--     editor, whose text may be ahead of the space.
+-- Left out are the pages the index knows as they are and without that
+-- link. When the index cannot be asked, every page is read.
+--
+-- Returns: a list of names, without duplicates
+-----------------------------------------------------------------------
+local function relinkCandidates(from, to, seals)
+	local listed = space.listPages()
+	local old = from
+	local ok, linking, known = pcall(function()
+		return query[[from l = index.tag("link") where l.toPage == old select l.page]],
+			query[[from p = index.tag("page") select { name = p.name, lastModified = p.lastModified }]]
+	end)
+	local names, seen = {}, {}
+	local function add(name)
+		if type(name) == "string" and not seen[name] then
+			seen[name] = true
+			table.insert(names, name)
+		end
+	end
+	if not ok or type(linking) ~= "table" or type(known) ~= "table" then
+		for _, page in ipairs(listed) do add(page.name) end
+		return names
+	end
+	local indexed = {}
+	for _, page in ipairs(known) do indexed[page.name] = page.lastModified end
+	for _, name in ipairs(linking) do add(name) end
+	for _, page in ipairs(listed) do
+		if page.lastModified == nil or indexed[page.name] ~= page.lastModified then add(page.name) end
+	end
+	for name in pairs(seals) do add(name) end
+	add(to)
+	add(openPage())
+	return names
 end
 
 -----------------------------------------------------------------------
@@ -1773,19 +1836,18 @@ end
 -- text or its frontmatter, now links the new one, the moved page itself
 -- included; the other decisions' sealed pages that are changed this way
 -- are sealed again, and the votes cast on a decision under vote are
--- carried over (carryVotes). Every page of the space is read, and from
--- the space, not from the index: the index lags behind a write and is
--- empty while it is rebuilt, and a link it does not hold would keep the
--- name of a page that is gone, with no word to anyone. Links to the
--- page in force are not touched: it keeps its name.
+-- carried over (carryVotes). The texts are read from the space, not
+-- from the index, which lags behind a write: a link it does not hold
+-- would keep the name of a page that is gone, with no word to anyone.
+-- The index only says which pages need no reading (relinkCandidates).
+-- Links to the page in force are not touched: it keeps its name.
 -----------------------------------------------------------------------
 function ITAM.actions.relinkDraft(ctx)
 	if not ctx.moved then return end
 	local from, to = ctx.moved.from, ctx.moved.to
 	local seals = readSeals().pages
 	local sealsPage = ITAM.config().dr.seals
-	for _, page in ipairs(space.listPages()) do
-		local name = page.name
+	for _, name in ipairs(relinkCandidates(from, to, seals)) do
 		if name ~= from and name ~= sealsPage then
 			local text = readText(name)
 			if text and string.find(text, from, 1, true) then
@@ -2807,7 +2869,7 @@ ITAM.io = {
 	frontmatter = parseFrontmatter, state = stateOf,
 	readSeals = readSeals, writeSeals = writeSeals, orderStates = orderStates, validVotes = validVotes,
 	votedBy = votedBy, contentHash = contentHash, nameOf = nameOf, version = versionOf, info = infoOf,
-	contains = contains, sortedKeys = sortedKeys, without = without,
+	contains = contains, sortedKeys = sortedKeys, without = without, relinkCandidates = relinkCandidates,
 }
 
 -----------------------------------------------------------------------
