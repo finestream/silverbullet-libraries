@@ -610,6 +610,10 @@ t("the lines of the frontmatter on their own", "---\na: \"`\"\nrelated: \"[[D/A]
 t("a rule ends the paragraph", "a `\n***\n[[D/A]] `\nb `\n---\n[[D/A]] `\nc `\n_ _ _\n[[D/A]] `\n", "a `\n***\n[[P/A]] `\nb `\n---\n[[P/A]] `\nc `\n_ _ _\n[[P/A]] `\n")
 t("a line that starts with a tag is no heading", "#tag `x\n[[D/A]]` [[D/A]]\n", "#tag `x\n[[D/A]]` [[P/A]]\n")
 t("a first line --- that nothing closes is a rule", "---\n\n```\n[[D/A]]\n```\n`x\n[[D/A]]` [[D/A]]\n", "---\n\n```\n[[D/A]]\n```\n`x\n[[D/A]]` [[P/A]]\n")
+t("frontmatter closed by --- and a space", "---\na: \"`\"\nrelated: \"[[D/A]]\"\nb: \"`\"\n--- \nx\n", "---\na: \"`\"\nrelated: \"[[P/A]]\"\nb: \"`\"\n--- \nx\n")
+t("frontmatter closed at the end of the text", "----\na: \"`\"\nrelated: \"[[D/A]]\"\nb: \"`\"\n----", "----\na: \"`\"\nrelated: \"[[P/A]]\"\nb: \"`\"\n----")
+t("seven # are no heading", "a `x\n####### [[D/A]]` [[D/A]]\n", "a `x\n####### [[D/A]]` [[P/A]]\n")
+t("an empty list item is a line of its own", "a `\n-\n[[D/A]] `\n", "a `\n-\n[[P/A]] `\n")
 t("nothing to do", "nothing `here`\n", "nothing `here`\n")
 t("empty", "", "")
 '
