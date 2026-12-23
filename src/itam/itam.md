@@ -667,10 +667,11 @@ puts this right, with nothing to click:
 
 Everything else stays *changed since sealed*, for a person to look at and
 **Re-issue** on the detection page: a page that differed from its seal before the
-rename, one that already had a link to the new name, a link that SilverBullet
-writes in a short form, with other quotes in the frontmatter or inside a data
-block, a relative Markdown link of a decision moved to another folder, and every
-rename made outside SilverBullet (it announces none).
+rename, one that already had a link to the new name, a link to the renamed page in
+another form (a Markdown link `[text](Page)`, `[[^Page]]`, `[[Page$anchor]]`, a
+link inside a data block), a link that SilverBullet writes in a short form or with
+other quotes in the frontmatter, a relative Markdown link of a decision moved to
+another folder, and every rename made outside SilverBullet (it announces none).
 
 Copy this onto the decisions index page (`dr.tagPage`), so that people and agents
 read it:

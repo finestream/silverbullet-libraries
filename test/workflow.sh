@@ -2531,7 +2531,7 @@ SEEN = {}
 if not RENLISTENER then
 	RENLISTENER = true
 	event.listen { name = "file:renamed", run = function(e)
-		table.insert(SEEN, { from = e.data[1].from, to = e.data[1].to, count = #e.data, text = space.readPage("Decision/Approved/Ren") })
+		table.insert(SEEN, { from = e.data[1].from, to = e.data[1].to, count = #e.data, text = select(2, pcall(space.readPage, "Decision/Approved/Ren")) })
 	end }
 end
 rename(P, Q)
@@ -2755,6 +2755,80 @@ check(not ITAM.running, "no run left going")
 cleanRen()
 '
 
+case_ "rename: a decision under vote that is open in the editor keeps its vote; space and editor agree" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+local V = "Decision/Drafts/Ren"
+put(V, draftText("@" .. ME .. ", @bob", "related: \"[[Ren/P]]\"\n"))
+local ok, why = run(V, "submit")
+check(ok, "submit: " .. tostring(why))
+ok, why = run(V, "approve")
+check(ok, "approve: " .. tostring(why))
+open(V)
+rename(P, Q)
+pause(1500)
+eq(editor.getText(), get(V), "space and editor")
+check(has(get(V), "[[Ren/Q]]"), "the new link")
+eq(ITAM.sealState(V), "sealed", "sealed")
+eq(#ITAM.io.validVotes(fmOf(V), get(V)), 1, "the vote counts")
+open("index")
+cleanRen()
+'
+
+case_ "rename: a change typed while the listener works is handled after it" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+decision(D, LINKS, P)
+ITAM.seal(D)
+decision(E, "Nothing.")
+ITAM.seal(E)
+open(E)
+ITAM.bar.load(E)
+local sealed = editor.getText()
+local relink0, invoke0, asked, change = ITAM.relinkText, ITAM.bar.invoke, 0, nil
+ITAM.bar.invoke = function(name, transition, opts) asked = asked + 1 change = opts.change return false, "test" end
+local typed = false
+ITAM.relinkText = function(...)
+	if not typed then typed = true editor.replaceRange(#sealed, #sealed, "TYPED") pause(200) end
+	return relink0(...)
+end
+ITAM.bar.quiet = false
+rename(P, Q)
+for _ = 1, 20 do if asked > 0 then break end pause(100) end
+pause(300)
+ITAM.relinkText, ITAM.bar.invoke = relink0, invoke0
+check(typed, "typed while it worked")
+eq(asked, 1, "asked once")
+eq(change, sealed .. "TYPED", "with the change")
+eq(editor.getText(), sealed, "the sealed text is back")
+eq(ITAM.sealState(D), "sealed", "the other page is sealed again")
+pause(1500)
+open("index")
+cleanRen()
+'
+
+case_ "rename: the notification names the pages the rename left changed, and no others" "$REN"'
+cleanRen()
+put(P, "# Part\n")
+local forms = { "[x](/Ren/P)", "[[^Ren/P]]" }
+for _, form in ipairs(forms) do
+	decision(D, "See " .. form, nil)
+	ITAM.seal(D)
+	decision(E, "See [[Ren/Q2]]", nil)
+	ITAM.seal(E)
+	put(E, get(E) .. "More\n")
+	local result
+	local renamed0 = ITAM.renamed
+	ITAM.renamed = function(...) result = renamed0(...) return result end
+	rename(P, Q)
+	ITAM.renamed = renamed0
+	check(has(get(D), "Ren/Q"), form .. " is rewritten: " .. tostring(get(D)))
+	eq(result and table.concat(result.left, "|"), D, form .. ": left")
+	rename(Q, P)
+end
+cleanRen()
+'
+
 case_ "rename: while a run is going the seals are left alone, and a notification says so" "$REN"'
 cleanRen()
 put(P, "# Part\n")
@@ -2812,6 +2886,16 @@ local r = record()[1] or {}
 eq(#record(), 1, "one record")
 eq(r.kind, "manual", "kind") eq(r.by, "bob", "by") eq(r.was, was, "was") eq(r.now, ITAM.sealOf(D).sha256, "now")
 eq(r.renames, nil, "no pairs")
+-- a run that starts while the person is looked up is not disturbed
+local own0 = identity.own
+put(D, get(D) .. "More\n")
+identity.own = function() ITAM.running = true return own0() end
+ok, why = ITAM.drReissue(D)
+identity.own = own0
+check(ok == false and has(why, "another run"), "another run: " .. tostring(why))
+check(ITAM.running, "its flag stays")
+ITAM.running = false
+eq(#record(), 1, "no second record")
 ok, why = ITAM.drReissue("Decision/Approved/NoSuchPage")
 check(ok == false and has(why, "does not exist"), "no page: " .. tostring(why))
 decision(E, "Body")

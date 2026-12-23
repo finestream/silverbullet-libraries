@@ -1909,36 +1909,32 @@ end
 -----------------------------------------------------------------------
 
 -----------------------------------------------------------------------
--- exclusively(work)
+-- exclusively(work, patient)
 --
 -- Runs `work` as a run does: ITAM.running is set, so that no transition
--- starts meanwhile and the first-change handler does nothing. Then the
--- bar draws itself again and the text it keeps is read anew.
+-- starts meanwhile and the first-change handler does nothing. While
+-- another run is going nothing happens; with `patient` it is waited for,
+-- ten seconds at most. The flag is tested and set with no call in
+-- between: a call may let other code go on. Afterwards the bar draws
+-- itself again and looks at the open page (ITAM.bar.resume).
 --
--- Returns: what pcall(work) returns
+-- Returns: what pcall(work) returns, or false and the reason
 -----------------------------------------------------------------------
-local function exclusively(work)
+local function exclusively(work, patient)
+	local tries = patient and 40 or 0
+	while ITAM.running do
+		local waited = tries > 0 and pcall(function()
+			js.window.eval("new Promise(function (r) { setTimeout(r, 250); })")
+		end)
+		if not waited then return false, "another run is going" end
+		tries = tries - 1
+	end
 	ITAM.running = true
 	local ok, result = pcall(work)
 	ITAM.running = false
 	pcall(event.dispatch, "itam:refresh", {})
-	if ITAM.onRun then pcall(ITAM.onRun) end
+	if ITAM.bar and ITAM.bar.resume then pcall(ITAM.bar.resume) end
 	return ok, result
-end
-
------------------------------------------------------------------------
--- awaitIdle()
---
--- Waits until no run is going, for at most ten seconds
---
--- Returns: whether none is
------------------------------------------------------------------------
-local function awaitIdle()
-	for _ = 1, 40 do
-		if not ITAM.running then return true end
-		if not pcall(function() js.window.eval("new Promise(function (r) { setTimeout(r, 250); })") end) then break end
-	end
-	return not ITAM.running
 end
 
 -----------------------------------------------------------------------
@@ -2028,6 +2024,32 @@ local function moveSeals(renames, me)
 end
 
 -----------------------------------------------------------------------
+-- mentions(text, name)
+--
+-- Whether a text links a page in a form relinkText does not rewrite, for
+-- the notification only: a Markdown link, [[^page]], [[page$anchor]], a
+-- link in a data block, or a link by the last part of the name
+-----------------------------------------------------------------------
+local function mentions(text, name)
+	for _, form in ipairs({ { name, "[%[%^%(/]" }, { shortOf(name), "[%[%^%(]" } }) do
+		local encoded = string.gsub(form[1], " ", "%%20")
+		for _, needle in ipairs({ form[1], encoded }) do
+			local from = 1
+			while true do
+				local first, last = string.find(text, needle, from, true)
+				if not first then break end
+				if first > 1 and string.match(string.sub(text, first - 1, first - 1), form[2])
+					and string.match(string.sub(text, last + 1, last + 1), "[%]|#@%$%)%.]") then
+					return true
+				end
+				from = last + 1
+			end
+		end
+	end
+	return false
+end
+
+-----------------------------------------------------------------------
 -- sealRenamed(name, entry, renames, moved, me)
 --
 -- One page with a seal entry after a batch of renames. When its text does
@@ -2049,9 +2071,9 @@ local function sealRenamed(name, entry, renames, moved, me)
 	local isOpen = openPage() == name
 	local shown = isOpen and sha(editor.getText())
 	if sha(copy) ~= entry.sha256 or (isOpen and shown ~= entry.sha256 and shown ~= sha(text)) then
-		if moved then return "left" end
+		if moved or #used > 0 then return "left" end
 		for _, pair in ipairs(renames) do
-			if string.find(text, "[[" .. pair.to, 1, true) then return "left" end
+			if mentions(text, pair.to) then return "left" end
 		end
 		return nil
 	end
@@ -2088,7 +2110,6 @@ function ITAM.renamed(files, opts)
 	local ok, err = pcall(function()
 		local renames = pagePairs(files)
 		if #renames == 0 or next(readSeals().pages) == nil then return end
-		if not awaitIdle() then error("another run is going") end
 		local me = opts and opts.me or identity.own()
 		local worked, why = exclusively(function()
 			local moved, intact = moveSeals(renames, me)
@@ -2102,7 +2123,7 @@ function ITAM.renamed(files, opts)
 				end
 				if outcome then table.insert(result[outcome], name) end
 			end
-		end)
+		end, true)
 		if not worked then error(why) end
 	end)
 	local message = {}
@@ -2133,19 +2154,20 @@ end
 -----------------------------------------------------------------------
 function ITAM.drReissue(name, opts)
 	if not active then return false, "no workflow is in use" end
-	if ITAM.running then return false, "another run is going" end
-	local text = readText(name)
-	if not text then return false, "the page " .. tostring(name) .. " does not exist" end
-	local entry = ITAM.sealOf(name)
-	if not entry then return false, name .. " has no seal" end
-	local state = parseFrontmatter(text).status
-	if not stateOf(state).sealed then return false, name .. " is in state " .. tostring(state) .. ", which is not sealed" end
-	if sha(text) == entry.sha256 then return false, name .. " matches its seal" end
 	local me = opts and opts.me or identity.own()
-	local ok, err = exclusively(function()
+	-- the checks are made inside, so that what they saw is what is sealed
+	local ok, refused = exclusively(function()
+		local text = readText(name)
+		if not text then return "the page " .. tostring(name) .. " does not exist" end
+		local entry = ITAM.sealOf(name)
+		if not entry then return name .. " has no seal" end
+		local state = parseFrontmatter(text).status
+		if not stateOf(state).sealed then return name .. " is in state " .. tostring(state) .. ", which is not sealed" end
+		if sha(text) == entry.sha256 then return name .. " matches its seal" end
 		doSeal(nil, name, me, { text = text, kind = "manual", was = entry.sha256 })
+		return nil
 	end)
-	if not ok then return false, tostring(err) end
+	if not ok or refused then return false, tostring(refused) end
 	return true
 end
 
