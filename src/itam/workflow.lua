@@ -2191,10 +2191,19 @@ table.insert(ITAM.actionInfo, { ITAM.actions.assignId, { kind = "assignId", labe
 -- cannot be looked into: without the mark the template New Decision
 -- would fill in a number that the run never handed out.
 --
+-- Marking a function twice adds nothing; a function that already has an
+-- entry keeps it and gets the kind. Anything but a function is an error.
+--
 -- Returns: fn
 -----------------------------------------------------------------------
 function ITAM.assigningId(fn)
-	table.insert(ITAM.actionInfo, { fn, { kind = "assignId" } })
+	if type(fn) ~= "function" then error("ITAM.assigningId: a function is expected, got " .. type(fn)) end
+	local info = ITAM.infoOfAction(fn)
+	if info then
+		info.kind = "assignId"
+	else
+		table.insert(ITAM.actionInfo, { fn, { kind = "assignId" } })
+	end
 	return fn
 end
 
