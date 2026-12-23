@@ -2099,13 +2099,14 @@ end
 -- whose only change is the rewritten link (sealRenamed). Without a
 -- workflow in use it does nothing. opts.me overrides identity.own().
 -- It never raises an error: a page that fails stays *changed*. One
--- notification names the pages sealed again and those left changed.
+-- notification names the pages sealed again, those whose seal only moved
+-- with them, and those left changed.
 --
--- Returns: { sealed, left }, lists of page names, and the error if the
+-- Returns: { sealed, moved, left }, lists of page names, and the error if the
 -- work as a whole failed
 -----------------------------------------------------------------------
 function ITAM.renamed(files, opts)
-	local result = { sealed = {}, left = {} }
+	local result = { sealed = {}, moved = {}, left = {} }
 	if not active then return result end
 	local ok, err = pcall(function()
 		local renames = pagePairs(files)
@@ -2113,7 +2114,7 @@ function ITAM.renamed(files, opts)
 		local me = opts and opts.me or identity.own()
 		local worked, why = exclusively(function()
 			local moved, intact = moveSeals(renames, me)
-			for _, name in ipairs(intact) do table.insert(result.sealed, name) end
+			result.moved = intact
 			local pages = readSeals().pages
 			for _, name in ipairs(sortedKeys(pages)) do
 				local done, outcome = pcall(sealRenamed, name, pages[name], renames, moved[name], me)
@@ -2128,6 +2129,7 @@ function ITAM.renamed(files, opts)
 	end)
 	local message = {}
 	if #result.sealed > 0 then table.insert(message, "sealed again after the rename: " .. table.concat(result.sealed, ", ")) end
+	if #result.moved > 0 then table.insert(message, "the seal moved with the page: " .. table.concat(result.moved, ", ")) end
 	if #result.left > 0 then table.insert(message, "changed since sealed: " .. table.concat(result.left, ", ")) end
 	if not ok then
 		table.insert(message, "the seals were not all looked at after the rename (" .. tostring(err)

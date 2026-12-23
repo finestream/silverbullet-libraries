@@ -660,10 +660,11 @@ puts this right, with nothing to click:
   change, and the page is sealed again by the person who renamed. Votes already
   cast on a decision under vote are carried over;
 - a sealed decision that is itself renamed takes its seal and its
-  acknowledgements along, unless the new name has a seal already;
+  acknowledgements along, unless the new name has a seal already (its record has
+  the same old and new hash when its text did not change);
 - each seal issued again is recorded in the seals page and listed on the detection
-  page under *Seals issued again*; a notification names the pages sealed again and
-  the linking pages that stay changed.
+  page under *Seals issued again*; a notification names the pages sealed again,
+  those whose seal only moved with them, and the linking pages that stay changed.
 
 Everything else stays *changed since sealed*, for a person to look at and
 **Re-issue** on the detection page: a page that differed from its seal before the

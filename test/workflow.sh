@@ -2697,7 +2697,11 @@ data.acks[D] = { bob = { version = 3, date = "2026-01-01" } }
 data.acks[E] = { carol = { version = 9, date = "2026-01-01" } }
 ITAM.io.writeSeals(data)
 local was = ITAM.sealOf(D)
+local flash0, said = editor.flashNotification, {}
+editor.flashNotification = function(message) if has(message, "ITAM:") then table.insert(said, message) end end
 rename(D, E)
+editor.flashNotification = flash0
+eq(table.concat(said, "|"), "ITAM: the seal moved with the page: " .. E, "the notification")
 eq(ITAM.sealState(E), "sealed", "sealed under the new name")
 eq(ITAM.sealOf(D), nil, "no entry under the old name")
 eq((ITAM.sealOf(E) or {}).sha256, was.sha256, "the same seal")
@@ -2932,9 +2936,11 @@ rename(P, Q)
 put(D, get(D) .. "More\n")
 local confirm0 = ITAM.bar.confirm
 local asked, answer, question = 0, false, nil
-ITAM.bar.confirm = function(q) asked = asked + 1 question = q return answer end
+local marked
+ITAM.bar.confirm = function(q, _, _, destructive) asked = asked + 1 question = q marked = destructive return answer end
 local before = yaml.stringify(ITAM.io.readSeals())
 local ok, why = ITAM.drReissueAsking(D)
+eq(marked, true, "marked as destructive")
 check(ok == false and why == "cancelled", "Cancel")
 eq(yaml.stringify(ITAM.io.readSeals()), before, "Cancel writes nothing")
 check(has(question, D) and has(question, "as it is now") and has(question, "Revision: Page History"), "the question: " .. tostring(question))
