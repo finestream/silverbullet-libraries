@@ -86,7 +86,16 @@ shown. The library writes nothing but the pages you create from its templates.
   a *no backup* policy says that nothing protects it.
 * Record decisions with `ITAM: New Decision`, which fills in `id` with the
   highest `id` of the decisions plus one (`ITAM.drNextId()`); set `dr.nextId` to
-  keep a number from being reused after its record is deleted. An index page with
+  keep a number from being reused after its record is deleted. With a decision
+  workflow (`dr.workflow`) the suggested name is the workflow's drafts folder
+  (`ITAM.drDraftFolder()`: the folder of the `copyToDraft` action of the
+  draft-making transition, *Modify* in the shipped workflow); a workflow whose
+  draft-making transition has no `copyToDraft` keeps the name `<pagePrefix>Decision/`.
+  When a transition of the workflow runs `assignId` (*Submit* in the shipped
+  workflow), the new page has no `id` and that transition assigns it; a workflow
+  without `assignId` gets the `id` filled in as without a workflow. An action of
+  your own that assigns the id is marked with `ITAM.assigningId(fn)` (see the
+  decision workflow below). An index page with
   `${ITAM.views.decisions { statuses = { "accepted", "provisional" } }}`,
   `${ITAM.views.drDueForReview()}` and `${ITAM.views.drProvisional()}` shows where they
   stand.
@@ -258,6 +267,13 @@ says to reload, and the review of a change proposal shows that reason.
   these record what was there in a journal in the seals page, and a failing
   action replays it backwards. A page that changed since the run read it makes
   the run start once more, then give up.
+- An action of your own that assigns the `id` (it calls `ITAM.actions.assignId(ctx)`
+  or sets the id itself) is written as `ITAM.assigningId(function(ctx) … end)`,
+  inside the function that returns the workflow (see below): like `ITAM.actions`,
+  it does not exist yet where `Library/Config` runs.
+  The library cannot look into a function: without the mark, `ITAM: New Decision`
+  fills in an `id` when the draft is made, which the run then never hands out,
+  so two drafts may carry the same number.
 - A manual transition may have `confirm`, next to `when` and `actions`: `true`
   asks `retire "Offsite backups"?`, a string is the question, a function
   `function(ctx) -> string|nil` returns it (nil: no question; it gets the `ctx`
@@ -363,7 +379,9 @@ calls it once, while it loads, after the building blocks exist and before
 anything is built from the workflow. The result is checked like a table. A
 function that raises an error or returns no table refuses the workflow; the
 message is printed and shown on the detection page. `"default"` and a plain table
-keep working. This is the default workflow, to copy and change.
+keep working. An action of your own that assigns the id is marked there too:
+`actions = { ITAM.assigningId(function(ctx) ITAM.actions.assignId(ctx) end) }`.
+This is the default workflow, to copy and change.
 
 **Set it with `config.setLuaValue`, not inside `config.set`.** `config.set` converts
 its value to JS, and a function in it comes back as a JS wrapper whose calls copy
@@ -407,7 +425,7 @@ config.setLuaValue("itam.dr.workflow", function()
             { name = "accept", label = "Accepted", from = "proposed", to = "accepted", auto = true,
               when = { cond.quorum("approve") },
               actions = { act.archiveCurrent("Decision/Archive/", "superseded"), act.moveTo("Decision/Approved/"),
-                act.resolve("informed"), act.inform("informed") } },
+                act.relinkDraft, act.resolve("informed"), act.inform("informed") } },
             { name = "withdraw", label = "Withdraw", from = "proposed", to = "draft",
               when = { cond.isOwnerOr("deciders") },
               confirm = "Withdraw this decision from the vote? It goes back to draft; the votes so far are cleared.",
@@ -620,6 +638,17 @@ copies it to a new draft, **retire** moves it to `Decision/Archive/` as `<name> 
 naming of every archive copy). The first
 change to a sealed page asks what to do (see the bar above); the detection page
 shows what changed anyway.
+
+**Links.** Two transitions rewrite links when a page moves. **accept** (`relinkDraft`)
+rewrites every link to the draft's name, in any page's text or frontmatter
+(`[[Decision/Drafts/X]]`; an alias, header or position is kept), so that it
+points to `Decision/Approved/X`; links to the page in force already point to
+that name and stay. **retire** (`relink`) rewrites the `dependsOn`, `related` and
+`supersedes` of the other decisions to the archive copy, and nothing else. A
+sealed page changed this way is sealed again. **toDraft** and **rejected** rewrite
+nothing: the archive copy of the page under vote has its own versioned name, and
+the old name is taken by the next draft (toDraft, so the links follow the
+decision) or is free (rejected). No other transition moves a page.
 
 Copy this onto the decisions index page (`dr.tagPage`), so that people and agents
 read it:
@@ -2856,6 +2885,28 @@ local function stateOf(name)
 end
 
 -----------------------------------------------------------------------
+-- ITAM.draftMakingFrom(state)
+--
+-- The draft-making transition of a state: the first manual transition
+-- from `state`, in the order of the workflow, whose target state is not
+-- sealed (modify, in the default workflow), and only when `state` has
+-- `inForce`. The first one decides: a later transition from the same
+-- state is never the draft-making one.
+--
+-- Returns: the transition, or nil
+-----------------------------------------------------------------------
+function ITAM.draftMakingFrom(state)
+	if not active or state == nil or not stateOf(state).inForce then return nil end
+	for _, transition in ipairs(active.transitions) do
+		if not transition.auto and transition.from == state and transition.to ~= nil
+			and not stateOf(transition.to).sealed then
+			return transition
+		end
+	end
+	return nil
+end
+
+-----------------------------------------------------------------------
 -- Votes
 -----------------------------------------------------------------------
 
@@ -3510,6 +3561,55 @@ function ITAM.actions.relink(ctx)
 end
 
 -----------------------------------------------------------------------
+-- ITAM.relinkText(text, from, to)
+--
+-- Rewrites the wiki links to the page `from` in `text` so that they
+-- point to `to`; an alias, a header (#) or a position (@) after the name
+-- is kept.
+--
+-- Returns: the new text, and whether anything changed
+-----------------------------------------------------------------------
+function ITAM.relinkText(text, from, to)
+	local hit = false
+	local out = string.gsub(text, "%[%[([^%]]-)%]%]", function(inner)
+		local target, rest = string.match(inner, "^([^|#@]*)(.*)$")
+		if target ~= from then return nil end
+		hit = true
+		return "[[" .. to .. rest .. "]]"
+	end)
+	return out, hit
+end
+
+-----------------------------------------------------------------------
+-- ITAM.actions.relinkDraft
+--
+-- After a move (accept): every page that links the old name, in its
+-- text or its frontmatter, now links the new one; the other decisions'
+-- sealed pages that are changed this way are sealed again. Read from
+-- the space, not from the index, which lags behind a write. Links to the
+-- page in force are not touched: it keeps its name.
+-----------------------------------------------------------------------
+function ITAM.actions.relinkDraft(ctx)
+	if not ctx.moved then return end
+	local from, to = ctx.moved.from, ctx.moved.to
+	local seals = readSeals().pages
+	local sealsPage = ITAM.config().dr.seals
+	for _, page in ipairs(space.listPages()) do
+		local name = page.name
+		if name ~= from and name ~= to and name ~= sealsPage then
+			local text = readText(name)
+			if text and string.find(text, from, 1, true) then
+				local changed, hit = ITAM.relinkText(text, from, to)
+				if hit then
+					ctx.write(name, changed)
+					if seals[name] then ctx.seal(name) end
+				end
+			end
+		end
+	end
+end
+
+-----------------------------------------------------------------------
 -- The engine
 -----------------------------------------------------------------------
 
@@ -4025,6 +4125,32 @@ describeAction("moveTo", function(folder) return { folder = folder, label = labe
 describeAction("copyToDraft", function(folder) return { folder = folder } end)
 table.insert(ITAM.actionInfo, { ITAM.actions.clearVotes, { kind = "clearVotes", label = "clearVotes" } })
 describeAction("inform", function(role) return { role = role or "informed", label = labelOf("inform", role or "informed") } end)
+table.insert(ITAM.actionInfo, { ITAM.actions.assignId, { kind = "assignId", label = "assignId" } })
+
+-----------------------------------------------------------------------
+-- ITAM.assigningId(fn)
+--
+-- Marks an action of the space as one that assigns the `id` (it calls
+-- ITAM.actions.assignId, or sets the id itself), so that a workflow
+-- using it starts its drafts without one (ITAM.drAssignsId). A function
+-- cannot be looked into: without the mark the template New Decision
+-- would fill in a number that the run never handed out.
+--
+-- Marking a function twice adds nothing; a function that already has an
+-- entry keeps it and gets the kind. Anything but a function is an error.
+--
+-- Returns: fn
+-----------------------------------------------------------------------
+function ITAM.assigningId(fn)
+	if type(fn) ~= "function" then error("ITAM.assigningId: a function is expected, got " .. type(fn)) end
+	local info = ITAM.infoOfAction(fn)
+	if info then
+		info.kind = "assignId"
+	else
+		table.insert(ITAM.actionInfo, { fn, { kind = "assignId" } })
+	end
+	return fn
+end
 
 -----------------------------------------------------------------------
 -- ITAM.conditionLabel(fn), ITAM.actionLabel(fn), ITAM.infoOfAction(fn)
@@ -4530,7 +4656,7 @@ ITAM.workflows.default = {
 		{ name = "accept", label = "Accepted", from = "proposed", to = "accepted", auto = true,
 			when = { cond.quorum("approve") },
 			actions = { act.archiveCurrent("Decision/Archive/", "superseded"), act.moveTo("Decision/Approved/"),
-				act.resolve("informed"), act.inform("informed") } },
+				act.relinkDraft, act.resolve("informed"), act.inform("informed") } },
 		{ name = "withdraw", label = "Withdraw", from = "proposed", to = "draft",
 			when = { cond.isOwnerOr("deciders") },
 			confirm = "Withdraw this decision from the vote? It goes back to draft; the votes so far are cleared.",
@@ -5336,6 +5462,77 @@ function ITAM.drNextId()
 end
 
 -----------------------------------------------------------------------
+-- ITAM.drDraftFolder()
+--
+-- The folder where the workflow keeps drafts: the folder of the
+-- `copyToDraft` action of the draft-making transition
+-- (ITAM.draftMakingFrom, the same one a change to a sealed page runs).
+-- Of several states with `inForce`, the one whose draft-making
+-- transition comes first in the workflow decides. A draft-making
+-- transition without `copyToDraft` names no folder: the result is nil,
+-- never the folder of another transition.
+--
+-- Returns: the folder with its trailing slash, nil without a workflow or
+-- when that transition names none
+-----------------------------------------------------------------------
+function ITAM.drDraftFolder()
+	local workflow = ITAM.workflow()
+	if not workflow then return nil end
+	for _, candidate in ipairs(workflow.transitions) do
+		if candidate.from ~= nil and ITAM.draftMakingFrom(candidate.from) == candidate then
+			for _, action in ipairs(candidate.actions or {}) do
+				local info = ITAM.infoOfAction(action)
+				if info and info.kind == "copyToDraft" then return info.folder end
+			end
+			return nil
+		end
+	end
+	return nil
+end
+
+-----------------------------------------------------------------------
+-- ITAM.drSuggestedName()
+--
+-- The name the template New Decision suggests: the drafts folder of the
+-- workflow, else `<pagePrefix>Decision/`
+-----------------------------------------------------------------------
+function ITAM.drSuggestedName()
+	return ITAM.drDraftFolder() or (ITAM.pagePrefix() .. "Decision/")
+end
+
+-----------------------------------------------------------------------
+-- ITAM.drAssignsId()
+--
+-- Whether the workflow hands out the `id` itself: one of its transitions
+-- runs ITAM.actions.assignId (submit, in the default workflow) or an
+-- action of the space marked with ITAM.assigningId
+-----------------------------------------------------------------------
+function ITAM.drAssignsId()
+	local workflow = ITAM.workflow()
+	if not workflow then return false end
+	for _, transition in ipairs(workflow.transitions) do
+		for _, action in ipairs(transition.actions or {}) do
+			local info = ITAM.infoOfAction(action)
+			if info and info.kind == "assignId" then return true end
+		end
+	end
+	return false
+end
+
+-----------------------------------------------------------------------
+-- ITAM.drIdLine()
+--
+-- The `id` line of the template New Decision. A workflow that assigns
+-- the id (ITAM.drAssignsId) starts a draft without one, so the line is
+-- empty; without a workflow, and with one that has no `assignId`, the
+-- line carries the next free number, or the page would never get one.
+-----------------------------------------------------------------------
+function ITAM.drIdLine()
+	if ITAM.drAssignsId() then return "" end
+	return "id: " .. tostring(ITAM.drNextId()) .. "  # the next free number"
+end
+
+-----------------------------------------------------------------------
 -- Tag dr
 --
 -- The configured lifecycle and areas become enums and the configured
@@ -5932,22 +6129,13 @@ end
 -- from the state of `text`, in the order of the workflow, whose target
 -- state is not sealed (modify, in the default workflow), and only when
 -- that state has `inForce`: a state still in the vote (proposed) has
--- none, so withdrawing from it is never done by typing.
+-- none, so withdrawing from it is never done by typing. The rule itself
+-- is ITAM.draftMakingFrom, which ITAM.drDraftFolder shares.
 --
 -- Returns: the transition, or nil
 -----------------------------------------------------------------------
 function ITAM.bar.draftMaking(text)
-	local workflow = ITAM.workflow()
-	if not workflow then return nil end
-	local state = ITAM.io.frontmatter(text).status
-	if not (workflow.states[state] and workflow.states[state].inForce) then return nil end
-	for _, transition in ipairs(workflow.transitions) do
-		if not transition.auto and transition.from == state and transition.to ~= nil
-			and not ITAM.io.state(transition.to).sealed then
-			return transition
-		end
-	end
-	return nil
+	return ITAM.draftMakingFrom(ITAM.io.frontmatter(text).status)
 end
 
 -----------------------------------------------------------------------

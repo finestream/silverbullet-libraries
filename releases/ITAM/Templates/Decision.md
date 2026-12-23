@@ -2,11 +2,11 @@
 tags: meta/template/page
 description: A decision record (tag dr) with the fields of the ITAM library.
 command: "ITAM: New Decision"
-suggestedName: "${ITAM.pagePrefix()}Decision/"
+suggestedName: "${ITAM.drSuggestedName()}"
 confirmName: true
 frontmatter: |
   tags: dr
-  id: ${ITAM.drNextId()}  # the next free number
+  ${ITAM.drIdLine()}
   ${ITAM.statusLine("dr")}
   area:  # one value or a list [a, b]: ${ITAM.hint("areas")}
   date: "${date.today()}"
