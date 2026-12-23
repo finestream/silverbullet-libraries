@@ -198,7 +198,8 @@ end
 --
 -- What the button Re-issue of *Changed since sealed* calls: asks once
 -- (ITAM.bar.confirm, a picker whose Enter cancels), naming the page and
--- what is sealed; Cancel changes nothing. ITAM.drReissue (workflow.lua)
+-- what is sealed, and marked as destructive, because any change is
+-- accepted; Cancel changes nothing. ITAM.drReissue (workflow.lua)
 -- itself never asks.
 --
 -- Returns: true, or false and the reason ("cancelled" when not confirmed)
@@ -206,7 +207,7 @@ end
 function ITAM.drReissueAsking(name)
 	local question = "Issue the seal of " .. name .. " again? It is taken over the page as it is now, whatever "
 		.. "changed. Look at the change first: Revision: Page History."
-	local asked, yes = pcall(ITAM.bar.confirm, question, "Re-issue", name)
+	local asked, yes = pcall(ITAM.bar.confirm, question, "Re-issue", name, true)
 	if not asked or yes ~= true then return false, "cancelled" end
 	return ITAM.drReissue(name)
 end
