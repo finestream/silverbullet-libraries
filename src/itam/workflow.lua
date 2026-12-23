@@ -1672,40 +1672,56 @@ end
 -- Like relinkPlain for one line, leaving its code spans as they are: a
 -- run of backticks up to the next run of the same length in the line.
 -- A run that is not closed in the line is text, and so is a backtick
--- after a backslash.
+-- after a backslash. The line is read from left to right and what
+-- starts first wins, as in SilverBullet: a link whose alias holds a
+-- code span is a link, and is rewritten.
 -----------------------------------------------------------------------
 local function relinkLine(line, from, to)
 	local out, pos, hit = {}, 1, false
-	local function plain(part)
-		local changed, found = relinkPlain(part, from, to)
-		if found then hit = true end
-		table.insert(out, changed)
-	end
-	while true do
-		local open, openEnd = string.find(line, "`+", pos)
-		if not open then break end
-		plain(string.sub(line, pos, open - 1))
-		if open > 1 and string.sub(line, open - 1, open - 1) == "\\" then
-			-- an escaped backtick opens nothing: it is text, and the search goes on after it
-			table.insert(out, "`")
-			pos = open + 1
-		else
-			local closeEnd, search = nil, openEnd + 1
-			while true do
-				local a, b = string.find(line, "`+", search)
-				if not a then break end
-				if b - a == openEnd - open then
-					closeEnd = b
-					break
+	while pos <= #line do
+		local link = string.find(line, "[[", pos, true)
+		local tick, tickEnd = string.find(line, "`+", pos)
+		if not link and not tick then break end
+		if link and (not tick or link < tick) then
+			table.insert(out, string.sub(line, pos, link - 1))
+			local close = string.find(line, "]]", link + 2, true)
+			local inner = close and string.sub(line, link + 2, close - 1)
+			if inner and not string.find(inner, "]", 1, true) then
+				local target, rest = string.match(inner, "^([^|#@]*)(.*)$")
+				if target == from then
+					hit = true
+					inner = to .. rest
 				end
-				search = b + 1
+				table.insert(out, "[[" .. inner .. "]]")
+				pos = close + 2
+			else
+				table.insert(out, "[[")
+				pos = link + 2
 			end
-			local last = closeEnd or openEnd
-			table.insert(out, string.sub(line, open, last))
-			pos = last + 1
+		else
+			table.insert(out, string.sub(line, pos, tick - 1))
+			if tick > 1 and string.sub(line, tick - 1, tick - 1) == "\\" then
+				-- an escaped backtick opens nothing: it is text, and the search goes on after it
+				table.insert(out, "`")
+				pos = tick + 1
+			else
+				local closeEnd, search = nil, tickEnd + 1
+				while true do
+					local a, b = string.find(line, "`+", search)
+					if not a then break end
+					if b - a == tickEnd - tick then
+						closeEnd = b
+						break
+					end
+					search = b + 1
+				end
+				local last = closeEnd or tickEnd
+				table.insert(out, string.sub(line, tick, last))
+				pos = last + 1
+			end
 		end
 	end
-	plain(string.sub(line, pos))
+	table.insert(out, string.sub(line, pos))
 	return table.concat(out), hit
 end
 
@@ -1715,9 +1731,9 @@ end
 -- Rewrites the wiki links to the page `from` in `text` so that they
 -- point to `to`; an alias, a header (#) or a position (@) after the name
 -- is kept. A link inside code is left as it is, as SilverBullet does not
--- take it for a link either: a fenced block (``` or ~~~, up to a fence
--- of the same kind and at least that length) and a code span within a
--- line. A code span that runs over several lines and a fence inside a
+-- take it for a link either: a fenced block (``` or ~~~ at the start
+-- of a line, indented or not, up to a fence of the same kind and at
+-- least that length) and a code span within a line. A code span that runs over several lines and a fence inside a
 -- quote (> ```) are not recognised: a link there is rewritten.
 --
 -- Returns: the new text, and whether anything changed
@@ -1731,11 +1747,11 @@ function ITAM.relinkText(text, from, to)
 		local stop = string.find(text, "\n", pos, true)
 		local line = string.sub(text, pos, stop or #text)
 		pos = (stop or #text) + 1
-		-- a fence is indented by three spaces at most; deeper is text here
-		local marker = string.match(line, "^ ? ? ?(```+)[^`]*$") or string.match(line, "^ ? ? ?(~~~+)")
+		-- any indentation: a fenced block inside a list item is indented with it
+		local marker = string.match(line, "^[ \t]*(```+)[^`]*$") or string.match(line, "^[ \t]*(~~~+)")
 		if fence then
 			if marker and string.sub(marker, 1, 1) == string.sub(fence, 1, 1) and #marker >= #fence
-				and string.match(line, "^ ? ? ?[`~]+%s*$") then
+				and string.match(line, "^[ \t]*[`~]+%s*$") then
 				fence = nil
 			end
 		elseif marker then

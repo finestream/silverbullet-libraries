@@ -591,8 +591,10 @@ t("longer fence", "````\n```\n[[D/A]]\n```\n[[D/A]]\n````\n[[D/A]]\n", "````\n``
 t("CRLF", "[[D/A]]\r\n```\r\n[[D/A]]\r\n```\r\n[[D/A]]\r\n", "[[P/A]]\r\n```\r\n[[D/A]]\r\n```\r\n[[P/A]]\r\n")
 t("three backticks within a line", "```[[D/A]]``` and [[D/A]]\n[[D/A]]\n", "```[[D/A]]``` and [[P/A]]\n[[P/A]]\n")
 t("an escaped backtick", "a \\` [[D/A]] ` [[D/A]]` [[D/A]]", "a \\` [[P/A]] ` [[D/A]]` [[P/A]]")
-t("a fence indented by four spaces is text", "    ```\n[[D/A]]\n", "    ```\n[[P/A]]\n")
-t("a fence indented by three", "   ```\n[[D/A]]\n   ```\n[[D/A]]\n", "   ```\n[[D/A]]\n   ```\n[[P/A]]\n")
+t("a fence in a list item", "- item\n\n    ```\n    [[D/A]]\n    ```\n- [[D/A]]\n", "- item\n\n    ```\n    [[D/A]]\n    ```\n- [[P/A]]\n")
+t("a fence indented by a tab", "\t~~~\n[[D/A]]\n\t~~~\n[[D/A]]\n", "\t~~~\n[[D/A]]\n\t~~~\n[[P/A]]\n")
+t("a code span in the alias", "x [[D/A|the `foo` draft]] `[[D/A]]` [[D/A]]", "x [[P/A|the `foo` draft]] `[[D/A]]` [[P/A]]")
+t("brackets that are no link", "a [[ b ` [[D/A]] ` c [[D/A]] [[x]y]] [[D/A", "a [[ b ` [[D/A]] ` c [[P/A]] [[x]y]] [[D/A")
 t("nothing to do", "nothing `here`\n", "nothing `here`\n")
 t("empty", "", "")
 '
