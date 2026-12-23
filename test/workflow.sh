@@ -502,6 +502,14 @@ use({ states = { a = {}, b = { sealed = true, inForce = true } }, transitions = 
 eq(ITAM.drAssignsId(), true, "a marked action of the space assigns the id")
 eq(ITAM.drIdLine(), "", "no id with a marked action of the space")
 eq(ITAM.actionLabel(marked), "custom", "the mark gives no label")
+local entries = #ITAM.actionInfo
+ITAM.assigningId(wrapped)
+eq(#ITAM.actionInfo, entries, "marking twice adds no entry")
+local described = ITAM.assigningId(ITAM.actions.moveTo("Mine/Ids/"))
+eq(#ITAM.actionInfo, entries + 1, "an action that has an entry keeps it (moveTo made one)")
+eq(ITAM.infoOfAction(described).kind, "assignId", "and gets the kind")
+eq(ITAM.infoOfAction(described).folder, "Mine/Ids/", "and keeps what it had")
+check(not pcall(ITAM.assigningId, "assignId"), "anything but a function is an error")
 eq(ITAM.actionLabel(ITAM.actions.assignId), "assignId", "the label of assignId")
 -- the draft-making transition has no copyToDraft: not the folder of a later one
 use({ states = { a = {}, b = { sealed = true, inForce = true } }, transitions = {
