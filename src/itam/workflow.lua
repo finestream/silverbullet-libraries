@@ -940,6 +940,28 @@ local function stateOf(name)
 end
 
 -----------------------------------------------------------------------
+-- ITAM.draftMakingFrom(state)
+--
+-- The draft-making transition of a state: the first manual transition
+-- from `state`, in the order of the workflow, whose target state is not
+-- sealed (modify, in the default workflow), and only when `state` has
+-- `inForce`. The first one decides: a later transition from the same
+-- state is never the draft-making one.
+--
+-- Returns: the transition, or nil
+-----------------------------------------------------------------------
+function ITAM.draftMakingFrom(state)
+	if not active or state == nil or not stateOf(state).inForce then return nil end
+	for _, transition in ipairs(active.transitions) do
+		if not transition.auto and transition.from == state and transition.to ~= nil
+			and not stateOf(transition.to).sealed then
+			return transition
+		end
+	end
+	return nil
+end
+
+-----------------------------------------------------------------------
 -- Votes
 -----------------------------------------------------------------------
 

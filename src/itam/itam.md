@@ -70,8 +70,12 @@ shown. The library writes nothing but the pages you create from its templates.
   highest `id` of the decisions plus one (`ITAM.drNextId()`); set `dr.nextId` to
   keep a number from being reused after its record is deleted. With a decision
   workflow (`dr.workflow`) the suggested name is the workflow's drafts folder
-  (`ITAM.drDraftFolder()`, from its `copyToDraft` action) and the page has no `id`:
-  *Submit* assigns it. An index page with
+  (`ITAM.drDraftFolder()`: the folder of the `copyToDraft` action of the
+  draft-making transition, *Modify* in the shipped workflow); a workflow whose
+  draft-making transition has no `copyToDraft` keeps the name `<pagePrefix>Decision/`.
+  When a transition of the workflow runs `assignId` (*Submit* in the shipped
+  workflow), the new page has no `id` and that transition assigns it; a workflow
+  without `assignId` gets the `id` filled in as without a workflow. An index page with
   `${ITAM.views.decisions { statuses = { "accepted", "provisional" } }}`,
   `${ITAM.views.drDueForReview()}` and `${ITAM.views.drProvisional()}` shows where they
   stand.

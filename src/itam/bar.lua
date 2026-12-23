@@ -387,22 +387,13 @@ end
 -- from the state of `text`, in the order of the workflow, whose target
 -- state is not sealed (modify, in the default workflow), and only when
 -- that state has `inForce`: a state still in the vote (proposed) has
--- none, so withdrawing from it is never done by typing.
+-- none, so withdrawing from it is never done by typing. The rule itself
+-- is ITAM.draftMakingFrom, which ITAM.drDraftFolder shares.
 --
 -- Returns: the transition, or nil
 -----------------------------------------------------------------------
 function ITAM.bar.draftMaking(text)
-	local workflow = ITAM.workflow()
-	if not workflow then return nil end
-	local state = ITAM.io.frontmatter(text).status
-	if not (workflow.states[state] and workflow.states[state].inForce) then return nil end
-	for _, transition in ipairs(workflow.transitions) do
-		if not transition.auto and transition.from == state and transition.to ~= nil
-			and not ITAM.io.state(transition.to).sealed then
-			return transition
-		end
-	end
-	return nil
+	return ITAM.draftMakingFrom(ITAM.io.frontmatter(text).status)
 end
 
 -----------------------------------------------------------------------
