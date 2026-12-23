@@ -628,15 +628,15 @@ points to `Decision/Approved/X`, in the accepted page itself too; links to the
 page in force already point to that name and stay. A link inside code (a code
 span, a fenced block, also one indented in a list or inside a quote) is not a
 link and is left as it is; a link whose alias holds a code span is a link.
-Accept reads the texts from the space and not from the index, which lags behind
-a write, so that no link to the draft is left behind; the index only tells it
-which pages need no reading: those it knows with the time of change the space
-lists for them, and without a link to the draft. A page the index is behind on
-(written a moment ago, or the index is being rebuilt) is read. **retire** (`relink`) rewrites the `dependsOn`, `related` and
-`supersedes` of the other decisions to the archive copy, and nothing else. A
-sealed page changed this way is sealed again, and the votes already cast on a
-decision under vote are carried over to the rewritten text: the rename of
-another page does not make anyone vote again. **toDraft** and **rejected** rewrite
+Where it is not clear whether a link is in code, it is rewritten: a link left
+behind would point to a page that is gone. Accept reads every page of the
+space for this, and not the index: the index lags behind a write, and it may
+hold a page without its links (a page with conflict markers), so a link to the
+draft would be left behind. **retire** (`relink`) rewrites the `dependsOn`,
+`related` and `supersedes` of the other decisions to the archive copy, and
+nothing else. A sealed page changed this way is sealed again, and the votes
+already cast on a decision under vote are carried over to the rewritten text:
+the rename of another page does not make anyone vote again. **toDraft** and **rejected** rewrite
 nothing: the archive copy of the page under vote has its own versioned name, and
 the old name is taken by the next draft (toDraft, so the links follow the
 decision) or is free (rejected). No other transition moves a page.

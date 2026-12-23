@@ -600,51 +600,15 @@ t("a code span ends with its paragraph", "a ` x\n\n[[D/A]] ` b\n", "a ` x\n\n[[P
 t("a fence in a quote", "> ```\n> [[D/A]]\n> ```\n> [[D/A]]\n", "> ```\n> [[D/A]]\n> ```\n> [[P/A]]\n")
 t("a fence in a quote in a quote", "> > ~~~\n> > [[D/A]]\n> > ~~~\n[[D/A]]\n", "> > ~~~\n> > [[D/A]]\n> > ~~~\n[[P/A]]\n")
 t("a link over a fence line is none", "[[D/A\n```\n]]\n```\n[[D/A]]\n", "[[D/A\n```\n]]\n```\n[[P/A]]\n")
+t("brackets inside a code span over two lines", "a ` [[ b\n[[D/A]] ` [[D/A]]\n", "a ` [[ b\n[[D/A]] ` [[P/A]]\n")
+t("a bracket left open does not take the link of the next line", "a `c` [[ b\n[[D/A]]\n", "a `c` [[ b\n[[P/A]]\n")
+t("a backtick in a list item does not reach the next item", "- uses ` as a quote\n- see [[D/A]] and `x`\n", "- uses ` as a quote\n- see [[P/A]] and `x`\n")
+t("nor from a heading, a table row or a numbered item", "# a ` b\n[[D/A]] ` c\n| ` | [[D/A]] |\n| [[D/A]] ` |\n1. `\n2. [[D/A]] `\n", "# a ` b\n[[P/A]] ` c\n| ` | [[P/A]] |\n| [[P/A]] ` |\n1. `\n2. [[P/A]] `\n")
+t("nor out of a quote", "> a `\n[[D/A]] `\n", "> a `\n[[P/A]] `\n")
+t("a fence in a quote ends with the quote", "> ```\n> [[D/A]]\n\n[[D/A]]\n", "> ```\n> [[D/A]]\n\n[[P/A]]\n")
+t("the lines of the frontmatter on their own", "---\na: \"`\"\nrelated: \"[[D/A]]\"\nb: \"`\"\n---\n[[D/A]] `x\ny` [[D/A]]\n", "---\na: \"`\"\nrelated: \"[[P/A]]\"\nb: \"`\"\n---\n[[P/A]] `x\ny` [[P/A]]\n")
 t("nothing to do", "nothing `here`\n", "nothing `here`\n")
 t("empty", "", "")
-'
-
-case_ "accept reads the pages that link the draft and those the index is behind on, not the others" '
-wipe("RelinkFar")
-wipe("RelinkNear")
-local FROM, TO = "Decision/Drafts/RlZ", "Decision/Approved/RlZ"
-local function has(name)
-	for _, candidate in ipairs(ITAM.io.relinkCandidates(FROM, TO, {})) do
-		if candidate == name then return true end
-	end
-	return false
-end
--- the index knows a page as it is when it holds the time of change the space lists
-local function settled(name)
-	local started = os.time()
-	while os.time() - started < 60 do
-		local listed = nil
-		for _, page in ipairs(space.listPages()) do
-			if page.name == name then listed = page.lastModified end
-		end
-		local found = query[[from p = index.tag("page") where p.name == name]]
-		if listed ~= nil and found[1] and found[1].lastModified == listed then return true end
-		get(name)
-	end
-	return false
-end
--- (a page the index is behind on is read: the case "accept: links to the draft point to the page in force"
--- writes its pages right before the accept; here the index is waited for, so nothing depends on its speed)
-put("RelinkFar", "No link here, only code: `[[Decision/Drafts/RlZ]]`\n")
-check(settled("RelinkFar"), "the index takes the page up")
-check(not has("RelinkFar"), "a page the index knows, without the link, is not read")
-put("RelinkFar", "Now a link: [[Decision/Drafts/RlZ|z]]\n")
-check(settled("RelinkFar"), "the index takes the change up")
-check(has("RelinkFar"), "the index lists its link: read")
-check(has(TO), "the page of the run is read")
-local names, twice = {}, false
-for _, candidate in ipairs(ITAM.io.relinkCandidates(FROM, TO, { RelinkFar = {}, RelinkNear = {} })) do
-	if names[candidate] then twice = true end
-	names[candidate] = true
-end
-check(names["RelinkNear"], "a sealed page is read")
-check(not twice, "no page twice")
-wipe("RelinkFar")
 '
 
 case_ "retire rewrites the links of the other decisions; a vote that counted still counts, one that did not does not" '
