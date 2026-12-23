@@ -624,8 +624,13 @@ shows what changed anyway.
 **Links.** Two transitions rewrite links when a page moves. **accept** (`relinkDraft`)
 rewrites every link to the draft's name, in any page's text or frontmatter
 (`[[Decision/Drafts/X]]`; an alias, header or position is kept), so that it
-points to `Decision/Approved/X`; links to the page in force already point to
-that name and stay. **retire** (`relink`) rewrites the `dependsOn`, `related` and
+points to `Decision/Approved/X`, in the accepted page itself too; links to the
+page in force already point to that name and stay. A link inside code (a code
+span, a fenced block) is not a link and is left as it is. Accept does not read
+the whole space: it reads the pages the index lists with a link to the draft,
+the pages in the folders the workflow names and the sealed pages. A page
+elsewhere whose link was written a moment before the accept, before the index
+took it up, keeps the old name. **retire** (`relink`) rewrites the `dependsOn`, `related` and
 `supersedes` of the other decisions to the archive copy, and nothing else. A
 sealed page changed this way is sealed again, and the votes already cast on a
 decision under vote are carried over to the rewritten text: the rename of
