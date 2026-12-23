@@ -1780,7 +1780,9 @@ function ITAM.relinkText(text, from, to)
 				fence = nil
 			end
 			table.insert(out, line)
-		elseif first and rule then
+		elseif first and rule and (string.find(text, "\n---\n", pos - 1, true) or string.find(text, "\n---\r\n", pos - 1, true)
+			or string.match(text, "\n%-%-%-%s*$")) then
+			-- frontmatter only when it is closed; a first line --- with nothing closing it is a rule
 			frontmatter = true
 			table.insert(out, line)
 		elseif frontmatter then
@@ -1800,8 +1802,9 @@ function ITAM.relinkText(text, from, to)
 			-- a paragraph ends where another block starts: a list item, a heading, a row of a table, a
 			-- rule, a quote that starts or ends. Only a line that goes on with the paragraph may close a
 			-- code span opened above it.
-			local alone = string.match(bare, "^%s*#") or string.match(bare, "^%s*|")
-				or string.match(bare, "^%s*[-*_][-*_ \t]*$")
+			-- (# and a space: a line that starts with a #tag is no heading)
+			local alone = string.match(bare, "^%s*#+%s") or string.match(bare, "^%s*|")
+				or string.match(bare, "^%s*[-*_][-*_ \t]*%s*$")
 			if alone or depth ~= depthBefore or string.match(bare, "^%s*[-*+]%s")
 				or string.match(bare, "^%s*%d+[.)]%s") then
 				flush()
