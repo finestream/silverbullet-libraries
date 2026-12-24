@@ -581,9 +581,10 @@ always, an empty one saying *none*:
 - **Seals issued again**: the record, newest first, with the page, the time, the
   person and the kind: `rename` (by ITAM after a rename, with the old and the new
   name; see **Links** below) or `manual` (**Re-issue**). It is kept for good;
-- **Seal pages that cannot be read**: somebody edited or damaged one. Its decision
+- **Seal pages that cannot be read**: somebody edited or damaged one. The decision
   shows as changed and cannot be sealed until the `yaml` block is repaired, for
-  example with *Revision: Page History*;
+  example with *Revision: Page History*. For the page `dr.seals` itself that holds
+  for every decision; for a page `Run <id>` its run cannot be rewound;
 - **Unfinished run**, each with **Rewind**: a run died after its first write. After a
   question that names the pages, its journal is replayed backwards. When a page was
   changed since, the run cannot be rewound, and the question is whether to forget it,

@@ -238,7 +238,8 @@ function ITAM.drRewindAsking(id)
 				table.insert(names, entry.name)
 			end
 		end
-		question = "Rewind the run? These pages go back to what they were before it: " .. table.concat(names, ", ")
+		question = "Rewind the run? These pages go back to what they were before it: "
+			.. (#names > 0 and table.concat(names, ", ") or "none, only the counter for the next id")
 			.. ". Do not do it while the run is still going in another browser"
 			.. (journal.moved and ", or if a page was changed since (a run of an older ITAM cannot tell)." or ".")
 	end
@@ -610,7 +611,7 @@ function ITAM.views.drChanged()
 
 	local unreadable = {}
 	for _, name in ipairs(report.unreadable) do
-		table.insert(unreadable, row(name, "repair its yaml block; until then its decision cannot be sealed"))
+		table.insert(unreadable, row(name, "repair its yaml block; until then ITAM does not change what it is about"))
 	end
 	root.appendChild(block("Seal pages that cannot be read", unreadable))
 

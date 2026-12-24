@@ -2680,6 +2680,23 @@ space.writePage(ROOT, broken)
 local ok, why = pcall(ITAM.seal, A)
 check(not ok and has(tostring(why), "cannot be read"), "refused: " .. tostring(why))
 eq(get(ROOT), broken, "the page is untouched")
+-- its decisions do not pass for free to change, also without a workflow
+local text = "---\ntags: dr\nstatus: accepted\nversion: 1\n---\nx\n"
+put(B, text)
+eq(ITAM.sealState(B), "changed", "it may be sealed in there")
+local report = ITAM.drReport({ pages = { B } })
+eq(report.unreadable[1], ROOT, "the page to repair is listed")
+eq(#report.unsealed, 0, "not offered for Seal all")
+eq(report.changed[1] and report.changed[1].page, B, "listed as changed")
+ITAM.useWorkflow(nil)
+local got = ITAM.newVersion(B)
+ITAM.useWorkflow(ITAM.workflows.default)
+eq(got, nil, "New Version refuses")
+eq(get(B), text, "the decision is untouched")
+-- a damaged journal is not silent
+space.writePage(ROOT .. "/Run bad", "```yaml\nrun: {\n```\n")
+check(has(table.concat(ITAM.io.readSeals().unreadable, "|"), ROOT .. "/Run bad"), "a damaged journal is listed")
+space.deletePage(ROOT .. "/Run bad")
 space.writePage(ROOT, "```yaml\n" .. yaml.stringify({ nextId = nextId }) .. "```\n")
 cleanSep()
 '

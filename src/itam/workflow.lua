@@ -648,15 +648,17 @@ end
 -- The record of a decision: { page, seal, acks, reissued }, `seal` nil
 -- when it is not sealed. Two versions left by a sync conflict are merged
 -- (mergeInto), and so is what the page `dr.seals` still holds about the
--- decision from before migrateSeals. `broken` says that its page cannot
--- be read: such a record must not be written (writeRecord refuses).
+-- decision from before migrateSeals. `broken` names the page that cannot
+-- be read, its own or `dr.seals` (which may hold a seal of it): such a
+-- record must not be written (writeRecord refuses).
 -- `root` is readRoot() for a caller that reads many.
 -----------------------------------------------------------------------
 local function readRecord(name, root)
 	root = root or readRoot()
 	local record = { page = name, acks = {}, reissued = {} }
 	local blocks = readBlocks(recordPage(name))
-	if not blocks then record.broken = true end
+	if root.broken then record.broken = ITAM.config().dr.seals end
+	if not blocks then record.broken = recordPage(name) end
 	for _, data in ipairs(blocks or {}) do
 		if data.page == name then mergeInto(record, data.seal, data.acks, data.reissued) end
 	end
@@ -678,7 +680,7 @@ end
 -----------------------------------------------------------------------
 local function writeRecord(record)
 	if record.broken then
-		error("the page " .. recordPage(record.page) .. " (the seal of " .. record.page .. ") cannot be read; repair its yaml block first")
+		error("the page " .. record.broken .. " (the seal of " .. record.page .. ") cannot be read; repair its yaml block first")
 	end
 	local data = { page = record.page, seal = record.seal }
 	if next(record.acks) ~= nil then data.acks = record.acks end
@@ -798,7 +800,7 @@ end
 --
 -- Everything in one table, for the detection page: { pages (the seals by
 -- page name), acks (by page name), reissued (oldest first), nextId,
--- unreadable (the record pages that cannot be read) }.
+-- unreadable (the pages of ITAM that cannot be read) }.
 -- It reads every record page: for one decision use readRecord. A page
 -- whose name does not fit its content (a copy made by a sync conflict)
 -- is left out.
@@ -806,6 +808,7 @@ end
 local function readSeals()
 	local root = readRoot()
 	local names, folder, unreadable = {}, sealsFolder(), {}
+	if root.broken then table.insert(unreadable, ITAM.config().dr.seals) end
 	for name in pairs(root.pages) do names[name] = true end
 	for name in pairs(root.acks) do names[name] = true end
 	for _, entry in ipairs(root.reissued) do
@@ -818,7 +821,8 @@ local function readSeals()
 				if type(data.page) == "string" and recordPage(data.page) == page.name then names[data.page] = true end
 			end
 			local short = string.sub(page.name, #folder + 1)
-			if not blocks and #short == 32 and string.match(short, "^%x+$") then table.insert(unreadable, page.name) end
+			local ours = #short == 32 and string.match(short, "^%x+$") or string.match(short, "^Run [%w%-]+$")
+			if not blocks and ours then table.insert(unreadable, page.name) end
 		end
 	end
 	local out = { pages = {}, acks = {}, reissued = {}, nextId = root.nextId, unreadable = unreadable }
@@ -851,7 +855,7 @@ end
 function ITAM.sealOf(name)
 	if name == nil then return nil end
 	local record = readRecord(name)
-	if record.broken then return { sha256 = "unreadable" } end
+	if record.broken and (record.broken == recordPage(name) or not record.seal) then return { sha256 = "unreadable" } end
 	return record.seal
 end
 
