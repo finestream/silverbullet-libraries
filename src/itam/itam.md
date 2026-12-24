@@ -230,16 +230,41 @@ changes. Set it to `"default"` (or to your own table `{ states, transitions }`,
 see `ITAM.workflows.default`) and ITAM runs the lifecycle of a decision: its
 `states` replace `dr.statuses`, a transition is run with
 `ITAM.run(page, transition)` (`ITAM.available(page)` lists what a page may do),
-and every page that enters a state with `sealed` is sealed in the page named by
-`dr.seals` (default `Library/Finestream/ITAM Seals`; it also keeps the
-acknowledgements and `reissued`, the lasting record of the seals issued again:
-page, time, person, kind, old and new hash, renames). The default workflow keeps
+and every page that enters a state with `sealed` is sealed (see **Where the seals
+are** below). The default workflow keeps
 a decision in `Decision/Drafts/`, `Decision/Approved/` and `Decision/Archive/`.
+
+**Where the seals are.** Below the page named by `dr.seals` (default
+`Library/Finestream/ITAM Seals`), written by ITAM only and hidden from the page
+picker:
+
+- one page per decision, named by a hash of the decision's name, with its `page`,
+  its `seal`, the `acks` (acknowledgements) and `reissued`, the lasting record of
+  the seals issued again: page, time, person, kind, old and new hash, renames;
+- `Run <id>`, the journal of a run, while the run goes;
+- `dr.seals` itself holds the counter for the next `id`.
+
+So browsers that work on **different** decisions at the same time do not write the
+same page. Two of them that change the **same** decision at the same moment still
+can: the later write counts, or SilverBullet's sync keeps a copy of the page with
+`conflicted` in its name, which ITAM ignores; look at the detection page then. Two
+decisions submitted at the same moment may get the same `id`.
+
+**Update from 0.11.5 or older.** Those versions kept everything in the one page
+`dr.seals`. Its content counts as it is and moves to the new pages with the first
+change ITAM makes (a transition, a rename, an acknowledgement; or at once with
+`ITAM.migrateSeals()`), so there is nothing to do but this: **reload every open
+client after the update** (*System: Reload*). A client that still runs the old
+version does not see the seals that have moved, and shows these decisions as not
+sealed. What it seals itself is taken over with the next change. If the old page
+cannot be read (conflict markers), ITAM refuses to change anything until its
+`yaml` block is repaired. To go back to the old version, restore the page
+`dr.seals` with *Revision: Page History*.
 
 **Every open client must reload after the workflow is set or changed**
 (*System: Reload*, then *Space: Reindex*): a tab that still has the old
 configuration does not know the workflow. Such a client does not write into a
-sealed decision: the seals page is part of the space, so a page with a seal
+sealed decision: the seals are part of the space, so a page with a seal
 entry is refused by `ITAM.versionPlan` and `ITAM.newVersion` with a reason that
 says to reload, and the review of a change proposal shows that reason.
 
@@ -248,7 +273,7 @@ says to reload, and the review of a change proposal shows that reason.
   enter a state twice in a run; a manual vote may have `to = from`.
 - Actions (`ITAM.actions.*`) and your own functions change pages only through
   `ctx.write`, `ctx.delete`, `ctx.seal`, `ctx.unseal` and `ctx.setFrontmatter`;
-  these record what was there in a journal in the seals page, and a failing
+  these record what was there in the journal of the run, and a failing
   action replays it backwards. A page that changed since the run read it makes
   the run start once more, then give up.
 - An action of your own that assigns the `id` (it calls `ITAM.actions.assignId(ctx)`
@@ -552,8 +577,9 @@ always, an empty one saying *none*:
 - **Seals issued again**: the record, newest first, with the page, the time, the
   person and the kind: `rename` (by ITAM after a rename, with the old and the new
   name; see **Links** below) or `manual` (**Re-issue**). It is kept for good;
-- **Unfinished run**, with **Rewind**: a run died after its first write, and the
-  journal in the seals page is replayed backwards;
+- **Unfinished run**, each with **Rewind**: a run died after its first write, and its
+  journal is replayed backwards. A run that is going in another browser right now
+  shows here for a moment too: look at the time and the person before you rewind;
 - **Configuration check**: what `ITAM.checkWorkflow` found. A refused workflow is
   not in use (no bar, no seals); information is unreachable states, transitions
   nobody can run, and automatic transitions from the same state with their order.
@@ -561,7 +587,7 @@ always, an empty one saying *none*:
 The data behind it is `ITAM.drReport()`. Without a workflow in use the page says
 so and shows the check and the seals left behind (below).
 
-**Removing a workflow.** The seals page outlives the workflow: every decision
+**Removing a workflow.** The seals outlive the workflow: every decision
 that was once sealed keeps its entry. A client without a workflow in use
 (`dr.workflow` removed on purpose, or refused) does not change a page that has
 an entry, whatever the change, because it cannot tell that case from another
@@ -601,8 +627,8 @@ is not; ITAM depends on neither. The text is `ITAM.drLifecycleText(workflow)`.
 - **To acknowledge**: pages in the state an `inform` action leads to (by default
   `accepted`) where you are in the role of that action (the page's own list,
   else the same key of `dr` in the configuration) and have not acknowledged this
-  version. **Acknowledge** records `acks[page][name] = { version, date }` in the
-  seals page; a new version has to be acknowledged again.
+  version. **Acknowledge** records `acks[name] = { version, date }` with the seal
+  of the page; a new version has to be acknowledged again.
 
 `identity.own()` is self-declared in SilverBullet 3.0.1: votes and
 acknowledgements are a record, not protection. The trustworthy record is the
@@ -662,7 +688,7 @@ puts this right, with nothing to click:
 - a sealed decision that is itself renamed takes its seal and its
   acknowledgements along, unless the new name has a seal already (its record has
   the same old and new hash when its text did not change);
-- each seal issued again is recorded in the seals page and listed on the detection
+- each seal issued again is recorded with the seal and listed on the detection
   page under *Seals issued again*; a notification names the pages sealed again,
   those whose seal only moved with them, and the linking pages that stay changed.
 

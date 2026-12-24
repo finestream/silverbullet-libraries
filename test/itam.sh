@@ -735,10 +735,7 @@ guarded(function()
 	local D = T .. "Sealed"
 	local old = doc(2, "accepted")
 	space.writePage(D, old)
-	local saved = ITAM.io.readSeals()
-	local data = ITAM.io.readSeals()
-	data.pages[D] = { sha256 = "x" }
-	ITAM.io.writeSeals(data)
+	ITAM.io.changeRecord(D, function(record) record.seal = { sha256 = "x" } end)
 	local ok, err = pcall(function()
 		local got, why = ITAM.newVersion(D)
 		eq(got, nil, "New Version is refused with a seal entry")
@@ -774,9 +771,7 @@ guarded(function()
 		eq(ITAM.sealOf(D), nil, "the entry is gone after the confirmation")
 		-- an entry whose page is gone is removed without a question
 		local G = T .. "SealedGone"
-		local gdata = ITAM.io.readSeals()
-		gdata.pages[G] = { sha256 = "x" }
-		ITAM.io.writeSeals(gdata)
+		ITAM.io.changeRecord(G, function(record) record.seal = { sha256 = "x" } end)
 		eq(read(G), nil, "the page does not exist")
 		asked = 0
 		ITAM.bar.confirm = function() asked = asked + 1 return false end
@@ -786,9 +781,7 @@ guarded(function()
 		check(cok, "removed: " .. tostring(cwhy))
 		eq(ITAM.sealOf(G), nil, "its entry is gone")
 		-- put the entry back for the plain function, which never asks
-		local back = ITAM.io.readSeals()
-		back.pages[D] = { sha256 = "x" }
-		ITAM.io.writeSeals(back)
+		ITAM.io.changeRecord(D, function(record) record.seal = { sha256 = "x" } end)
 		local removed, rwhy = ITAM.drRemoveSeal(D)
 		check(removed, "Remove releases a page that exists: " .. tostring(rwhy))
 		eq(ITAM.sealOf(D), nil, "the entry is gone")
@@ -796,7 +789,7 @@ guarded(function()
 		eq(A, F0 .. "/Sealed v2", "the page gets its new version")
 		eq(ITAM.io.frontmatter(read(D)).version, 3, "version raised")
 	end)
-	ITAM.io.writeSeals(saved)
+	ITAM.io.changeRecord(D, function(record) record.seal = nil end)
 	check(ok, "the case failed: " .. tostring(err))
 end)
 '

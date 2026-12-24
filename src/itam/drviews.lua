@@ -67,24 +67,24 @@ end
 -- What the detection page shows, as data. opts.pages (a list of page
 -- names) replaces the pages tagged `dr`.
 --
--- Returns: { changed, unsealed, votes, status, orphans, journal,
+-- Returns: { changed, unsealed, votes, status, orphans, journals,
 --   errors, info, leftover, reissued }: `changed` and `unsealed` are lists of { page, state }
 --   (a sealed state whose text differs from its seal, or without one),
 --   `votes` of { page, by, vote, version } (votes that do not count for
 --   the version and text of the page), `status` of { page, status }
 --   (not a state of the workflow), `orphans` of page names (seals whose
---   page is gone), `journal` { run, entries } of an unfinished run or
---   nil, `errors` and `info` the check of the configuration, `reissued`
+--   page is gone), `journals` { run, at, by, entries } of the unfinished
+--   runs (`entries` their number), `errors` and `info` the check of the configuration, `reissued`
 --   the record of the seals issued again, newest first. Without a
 --   workflow in use only errors, info and reissued are filled, and
---   `leftover` (a list of page names: every entry of the seals page,
+--   `leftover` (a list of page names: every page with a seal,
 --   pages that exist included).
 -----------------------------------------------------------------------
 function ITAM.drReport(opts)
-	local report = { changed = {}, unsealed = {}, votes = {}, status = {}, orphans = {}, journal = nil,
+	local report = { changed = {}, unsealed = {}, votes = {}, status = {}, orphans = {}, journals = {},
 		errors = {}, info = {}, reissued = {} }
 	local seals = ITAM.io.readSeals()
-	for _, entry in ipairs(ITAM.io.reissued(seals)) do table.insert(report.reissued, 1, entry) end
+	for _, entry in ipairs(seals.reissued) do table.insert(report.reissued, 1, entry) end
 	local check = ITAM.workflowCheck or {}
 	for _, line in ipairs(check.errors or {}) do table.insert(report.errors, line) end
 	for _, line in ipairs(check.info or {}) do table.insert(report.info, line) end
@@ -126,11 +126,8 @@ function ITAM.drReport(opts)
 	for _, name in ipairs(ITAM.io.sortedKeys(seals.pages)) do
 		if ITAM.io.read(name) == nil then table.insert(report.orphans, name) end
 	end
-	local journal = ITAM.unfinishedJournal()
-	if journal then
-		local count = 0
-		for _ in ipairs(journal.entries or {}) do count = count + 1 end
-		report.journal = { run = journal.run, entries = count }
+	for _, journal in ipairs(ITAM.unfinishedJournals()) do
+		table.insert(report.journals, { run = journal.run, at = journal.at, by = journal.by, entries = #journal.entries })
 	end
 	return report
 end
@@ -164,11 +161,8 @@ end
 -----------------------------------------------------------------------
 function ITAM.drRemoveSeal(name)
 	if ITAM.io.read(name) ~= nil and ITAM.workflow() then return false, name .. " exists" end
-	local data = ITAM.io.readSeals()
-	if data.pages[name] == nil then return false, name .. " has no seal" end
-	-- rebuilt without the key: assigning nil to a parsed table may leave it
-	data.pages, data.acks = ITAM.io.without(data.pages, name), ITAM.io.without(data.acks, name)
-	ITAM.io.writeSeals(data)
+	if ITAM.sealOf(name) == nil then return false, name .. " has no seal" end
+	ITAM.io.changeRecord(name, function(record) record.seal, record.acks = nil, {} end)
 	return true
 end
 
@@ -236,7 +230,6 @@ function ITAM.drMineData(opts)
 	if not workflow then return out end
 	local me = ITAM.io.nameOf(opts.me or identity.own())
 	if not me then return out end
-	local seals = ITAM.io.readSeals()
 	local config = ITAM.config()
 	for _, name in ipairs(drNames(opts)) do
 		local text = ITAM.io.read(name)
@@ -269,7 +262,7 @@ function ITAM.drMineData(opts)
 				local people = ITAM.identities(fm[role])
 				if #people == 0 then people = ITAM.identities(config.dr[role]) end
 				if ITAM.io.contains(people, me) then
-					local acked = seals.acks[name] and seals.acks[name][string.lower(me)]
+					local acked = ITAM.io.record(name).acks[string.lower(me)]
 					if not (acked and tonumber(acked.version) and tonumber(acked.version) >= version) then
 						table.insert(out.acks, { page = name, role = role, version = version })
 					end
@@ -283,9 +276,9 @@ end
 -----------------------------------------------------------------------
 -- ITAM.drAcknowledge(page, opts)
 --
--- Records in the seals page that the person (opts.me, default
+-- Records in the record of the page (workflow.lua) that the person (opts.me, default
 -- identity.own()) has read the version of the page that is in force:
--- seals.acks[page][<name>] = { version, date }. Only what drMineData
+-- acks[<name>] = { version, date }. Only what drMineData
 -- lists for the person can be acknowledged.
 --
 -- Returns: true, or false and the reason
@@ -296,10 +289,9 @@ function ITAM.drAcknowledge(page, opts)
 	if not me then return false, "no identity" end
 	local mine = ITAM.drMineData({ me = opts.me, pages = { page } })
 	if #mine.acks == 0 then return false, "there is nothing to acknowledge on " .. page end
-	local data = ITAM.io.readSeals()
-	data.acks[page] = data.acks[page] or {}
-	data.acks[page][string.lower(me)] = { version = mine.acks[1].version, date = os.date("%Y-%m-%d") }
-	ITAM.io.writeSeals(data)
+	ITAM.io.changeRecord(page, function(record)
+		record.acks[string.lower(me)] = { version = mine.acks[1].version, date = os.date("%Y-%m-%d") }
+	end)
 	return true
 end
 
@@ -570,12 +562,13 @@ function ITAM.views.drChanged()
 	root.appendChild(block("Seals issued again", reissued))
 
 	local journal = {}
-	if report.journal then
-		table.insert(journal, row(nil, "a run did not finish (" .. report.journal.entries .. " write(s) recorded)",
-			{ label = "Rewind", run = function()
-				local count = ITAM.rewind()
-				done("ITAM: rewound " .. count .. " write(s)")
-			end }))
+	for _, entry in ipairs(report.journals) do
+		local text = "a run did not finish (" .. entry.entries .. " write(s) recorded)"
+		if entry.at then text = text .. ", started " .. tostring(entry.at) .. " by " .. tostring(entry.by) end
+		table.insert(journal, row(nil, text, { label = "Rewind", run = function()
+			local count = ITAM.rewind(entry.run)
+			done("ITAM: rewound " .. count .. " write(s)")
+		end }))
 	end
 	root.appendChild(block("Unfinished run", journal))
 
@@ -591,7 +584,7 @@ end
 -- ITAM.views.drMine()
 --
 -- What waits for identity.own(): the votes to cast, and the versions to
--- acknowledge (the button records it in the seals page).
+-- acknowledge (the button records it with the seal).
 -----------------------------------------------------------------------
 function ITAM.views.drMine()
 	local mine = ITAM.drMineData()
