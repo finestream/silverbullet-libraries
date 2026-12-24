@@ -465,21 +465,55 @@ local function tablesOf(value)
 end
 
 -----------------------------------------------------------------------
--- readBlock(name)
+-- sidesOf(text)
 --
--- The content of the `yaml` block of a page, {} without a page or a
--- block, or nil when the block cannot be read (conflict markers)
+-- The versions a text with conflict markers holds, else the text alone.
+-- The sync of SilverBullet merges a page that two browsers changed, and
+-- where both changed the same lines it writes both, between "<<<<<<<",
+-- "|||||||" (what it was before; left out here), "=======" and ">>>>>>>".
+-- In a page of ITAM no other line starts like that.
 -----------------------------------------------------------------------
-local function readBlock(name)
+local function sidesOf(text)
+	if not string.find("\n" .. text, "\n<<<<<<< ", 1, true) then return { text } end
+	local first, second, part = {}, {}, "both"
+	for _, line in ipairs(splitLines(text)) do
+		local mark = string.sub(line, 1, 7)
+		if mark == "<<<<<<<" then part = "first"
+		elseif mark == "|||||||" and part ~= "both" then part = "before"
+		elseif mark == "=======" and part ~= "both" then part = "second"
+		elseif mark == ">>>>>>>" then part = "both"
+		else
+			if part == "both" or part == "first" then table.insert(first, line) end
+			if part == "both" or part == "second" then table.insert(second, line) end
+		end
+	end
+	return { table.concat(first, "\n"), table.concat(second, "\n") }
+end
+
+-----------------------------------------------------------------------
+-- readBlocks(name)
+--
+-- The content of the `yaml` block of a page: a list of one table ({}
+-- without a page or a block), of two for a page with conflict markers
+-- (sidesOf), or nil when it cannot be read
+-----------------------------------------------------------------------
+local function readBlocks(name)
 	local text = spaceText(name)
-	if not text or not string.find(text, "```yaml", 1, true) then return {} end
-	local block = string.match(text, "```yaml\n(.-)\n```")
-	if not block then return nil end
-	local ok, parsed = pcall(yaml.parse, block)
-	if not ok then return nil end
-	if parsed == nil then return {} end
-	if type(parsed) ~= "table" then return nil end
-	return parsed
+	if not text then return { {} } end
+	local blocks = {}
+	for _, side in ipairs(sidesOf(normalise(text))) do
+		local parsed = {}
+		if string.find(side, "```yaml", 1, true) then
+			local block = string.match(side, "```yaml\n(.-)\n```")
+			if not block then return nil end
+			local ok, result = pcall(yaml.parse, block)
+			if not ok then return nil end
+			if result ~= nil then parsed = result end
+			if type(parsed) ~= "table" then return nil end
+		end
+		table.insert(blocks, parsed)
+	end
+	return blocks
 end
 
 -----------------------------------------------------------------------
@@ -531,19 +565,27 @@ end
 -- The page `dr.seals`: { nextId, pages, acks, reissued, journal }. All
 -- but `nextId` are there only until migrateSeals has moved them; `old`
 -- says that there is something to move, `broken` that the page cannot be
--- read.
+-- read. Of a counter that two browsers raised at once (conflict markers)
+-- the higher one counts.
 -----------------------------------------------------------------------
 local function readRoot()
-	local data = readBlock(ITAM.config().dr.seals)
-	local root = { broken = data == nil }
-	data = data or {}
-	root.nextId = tonumber(data.nextId)
-	root.pages, root.acks, root.reissued = tablesOf(data.pages), tablesOf(data.acks), entriesOf(data.reissued)
-	if type(data.journal) == "table" then
-		local entries = entriesOf(data.journal.entries)
-		if #entries > 0 then root.journal = { run = tostring(data.journal.run), entries = entries } end
+	local blocks = readBlocks(ITAM.config().dr.seals)
+	local root = { broken = blocks == nil, pages = {}, acks = {}, reissued = {}, old = false }
+	for _, data in ipairs(blocks or {}) do
+		local nextId = tonumber(data.nextId)
+		if nextId and nextId > (root.nextId or 0) then root.nextId = nextId end
+		root.pages, root.acks, root.reissued = tablesOf(data.pages), tablesOf(data.acks), entriesOf(data.reissued)
+		local entries = type(data.journal) == "table" and entriesOf(data.journal.entries) or {}
+		if #entries > 0 then
+			-- the id of a run was the time it started
+			local at = tonumber(data.journal.run)
+			root.journal = { run = tostring(data.journal.run), moved = true, entries = entries,
+				at = at and os.date("%Y-%m-%dT%H:%M:%S", at) or nil }
+		end
+		if next(root.pages) ~= nil or next(root.acks) ~= nil or #root.reissued > 0 or root.journal then root.old = true end
 	end
-	root.old = next(root.pages) ~= nil or next(root.acks) ~= nil or #root.reissued > 0 or root.journal ~= nil
+	-- two versions of the counter: the higher one; two versions of old seals are for a person
+	if blocks and #blocks > 1 and root.old then root.broken = true end
 	return root
 end
 
@@ -570,51 +612,74 @@ local function byTime(list)
 end
 
 -----------------------------------------------------------------------
--- readRecord(name, root)
+-- mergeInto(record, seal, acks, reissued)
 --
--- The record of a decision: { page, seal, acks, reissued }, `seal` nil
--- when it is not sealed. What the page `dr.seals` still holds about it
--- from before migrateSeals counts too: the newer seal, the
--- acknowledgement of the higher version, every `reissued` record once.
--- `root` is readRoot() for a caller that reads many.
+-- Adds another version of a record: the newer seal counts, the
+-- acknowledgement of the higher version, every `reissued` record once
 -----------------------------------------------------------------------
-local function readRecord(name, root)
-	root = root or readRoot()
-	local data = readBlock(recordPage(name)) or {}
-	if data.page ~= name then data = {} end
-	local record = { page = name, acks = tablesOf(data.acks), reissued = entriesOf(data.reissued) }
-	if type(data.seal) == "table" then record.seal = data.seal end
-	if not root.old then return record end
-
-	local seal = root.pages[name]
-	if seal and (not record.seal or tostring(seal.sealed or "") > tostring(record.seal.sealed or "")) then
+local function mergeInto(record, seal, acks, reissued)
+	if type(seal) == "table"
+		and (not record.seal or tostring(seal.sealed or "") > tostring(record.seal.sealed or "")) then
 		record.seal = seal
 	end
-	for who, ack in pairs(tablesOf(root.acks[name])) do
+	for who, ack in pairs(tablesOf(acks)) do
 		local known = record.acks[who]
 		if not known or (tonumber(ack.version) or 0) > (tonumber(known.version) or 0) then record.acks[who] = ack end
 	end
 	local list = {}
-	for _, entry in ipairs(root.reissued) do
-		local known = entry.page ~= name
+	for _, entry in ipairs(entriesOf(reissued)) do
+		local known = false
 		for _, other in ipairs(record.reissued) do
-			if other.at == entry.at and other.kind == entry.kind and other.was == entry.was and other.now == entry.now then
-				known = true
+			local same = true
+			for _, key in ipairs({ "page", "at", "kind", "was", "now" }) do
+				if tostring(other[key]) ~= tostring(entry[key]) then same = false end
 			end
+			if same then known = true end
 		end
 		if not known then table.insert(list, entry) end
 	end
 	for _, entry in ipairs(record.reissued) do table.insert(list, entry) end
 	record.reissued = byTime(list)
+end
+
+-----------------------------------------------------------------------
+-- readRecord(name, root)
+--
+-- The record of a decision: { page, seal, acks, reissued }, `seal` nil
+-- when it is not sealed. Two versions left by a sync conflict are merged
+-- (mergeInto), and so is what the page `dr.seals` still holds about the
+-- decision from before migrateSeals. `broken` says that its page cannot
+-- be read: such a record must not be written (writeRecord refuses).
+-- `root` is readRoot() for a caller that reads many.
+-----------------------------------------------------------------------
+local function readRecord(name, root)
+	root = root or readRoot()
+	local record = { page = name, acks = {}, reissued = {} }
+	local blocks = readBlocks(recordPage(name))
+	if not blocks then record.broken = true end
+	for _, data in ipairs(blocks or {}) do
+		if data.page == name then mergeInto(record, data.seal, data.acks, data.reissued) end
+	end
+	if root.old then
+		local reissued = {}
+		for _, entry in ipairs(root.reissued) do
+			if entry.page == name then table.insert(reissued, entry) end
+		end
+		mergeInto(record, root.pages[name], root.acks[name], reissued)
+	end
 	return record
 end
 
 -----------------------------------------------------------------------
 -- writeRecord(record)
 --
--- Writes the page of a record, or deletes it when nothing is left in it
+-- Writes the page of a record, or deletes it when nothing is left in it.
+-- One that could not be read is an error: writing would lose its seal.
 -----------------------------------------------------------------------
 local function writeRecord(record)
+	if record.broken then
+		error("the page " .. recordPage(record.page) .. " (the seal of " .. record.page .. ") cannot be read; repair its yaml block first")
+	end
 	local data = { page = record.page, seal = record.seal }
 	if next(record.acks) ~= nil then data.acks = record.acks end
 	if #record.reissued > 0 then data.reissued = record.reissued end
@@ -627,6 +692,38 @@ local function writeRecord(record)
 end
 
 -----------------------------------------------------------------------
+-- readRun(id)
+--
+-- The journal of a run, { run, at, by, moved, entries }, nil when there
+-- is none. A page whose name does not fit its content (the copy a sync
+-- conflict may make) is none. `moved`: it comes from the old page.
+-----------------------------------------------------------------------
+local function readRun(id)
+	local data = (readBlocks(runPage(id)) or { {} })[1]
+	local entries = entriesOf(data.entries)
+	if #entries == 0 or tostring(data.run) ~= tostring(id) then return nil end
+	return { run = tostring(id), at = data.at, by = data.by, moved = data.moved, entries = entries }
+end
+
+-----------------------------------------------------------------------
+-- withMoved(journal)
+--
+-- The journal of the old page behind the part of it that was moved
+-- before: a client with an older ITAM may be in the middle of its run
+-- when another moves the page, and goes on with an empty journal
+-----------------------------------------------------------------------
+local function withMoved(journal)
+	local moved = readRun(journal.run)
+	if not moved then return journal end
+	local seen = {}
+	for _, entry in ipairs(moved.entries) do seen[yaml.stringify(entry)] = true end
+	for _, entry in ipairs(journal.entries) do
+		if not seen[yaml.stringify(entry)] then table.insert(moved.entries, entry) end
+	end
+	return moved
+end
+
+-----------------------------------------------------------------------
 -- migrateSeals()
 --
 -- Moves what the page `dr.seals` held up to 0.11.5 to the pages of the
@@ -634,22 +731,29 @@ end
 -- migrates with its first change; until then readRecord counts the old
 -- content in, and a client that only reads writes nothing.
 --
--- It may stop anywhere and be started again, also by two browsers at
--- once: the old content goes last, and what is on a decision's page
--- already is merged, not replaced. A client with an older ITAM that
--- writes the old page again only makes it run again.
+-- It may stop anywhere and be started again: the old content goes last,
+-- and what is on a decision's page already is merged, not replaced. For
+-- two browsers that do it at once the old page is synchronized first and
+-- looked at again before every write; what is left is a browser that was
+-- offline meanwhile: its old page may bring back a seal that was removed
+-- since, which the detection page then shows. A client with an older ITAM
+-- that writes the old page again only makes this run again.
 --
 -- Returns: the number of decisions moved. A page that cannot be read is
 -- an error: writing it would lose the seals in it.
 -----------------------------------------------------------------------
 local function migrateSeals()
+	local page = ITAM.config().dr.seals
+	local root = readRoot()
 	local count = 0
+	if root.old and sync and sync.performFileSync then pcall(sync.performFileSync, page .. ".md") end
 	for _ = 1, 3 do
-		local page = ITAM.config().dr.seals
 		local before = spaceText(page)
-		local root = readRoot()
+		root = readRoot()
 		if root.broken then error("the page " .. page .. " cannot be read; repair its yaml block first") end
 		if not root.old then return count end
+		-- false when another client wrote the old page meanwhile: then once more
+		local function same() return spaceText(page) == before end
 		local names = {}
 		for name in pairs(root.pages) do names[name] = true end
 		for name in pairs(root.acks) do names[name] = true end
@@ -657,18 +761,23 @@ local function migrateSeals()
 			if type(entry.page) == "string" then names[entry.page] = true end
 		end
 		count = 0
+		local current = true
 		for _, name in ipairs(sortedKeys(names)) do
-			writeRecord(readRecord(name, root))
-			count = count + 1
+			current = current and same()
+			if current then
+				writeRecord(readRecord(name, root))
+				count = count + 1
+			end
 		end
-		if root.journal then writeBlock(runPage(root.journal.run), "The journal of a run.", root.journal) end
-		-- written by another client meanwhile: once more
-		if spaceText(page) == before then
+		if current and root.journal and same() then
+			writeBlock(runPage(root.journal.run), "The journal of a run.", withMoved(root.journal))
+		end
+		if current and same() then
 			writeRoot(root.nextId)
 			return count
 		end
 	end
-	error("the page " .. ITAM.config().dr.seals .. " keeps changing; try again")
+	error("the page " .. page .. " keeps changing; try again")
 end
 ITAM.migrateSeals = migrateSeals
 
@@ -688,14 +797,15 @@ end
 -- readSeals()
 --
 -- Everything in one table, for the detection page: { pages (the seals by
--- page name), acks (by page name), reissued (oldest first), nextId }.
+-- page name), acks (by page name), reissued (oldest first), nextId,
+-- unreadable (the record pages that cannot be read) }.
 -- It reads every record page: for one decision use readRecord. A page
 -- whose name does not fit its content (a copy made by a sync conflict)
 -- is left out.
 -----------------------------------------------------------------------
 local function readSeals()
 	local root = readRoot()
-	local names, folder = {}, sealsFolder()
+	local names, folder, unreadable = {}, sealsFolder(), {}
 	for name in pairs(root.pages) do names[name] = true end
 	for name in pairs(root.acks) do names[name] = true end
 	for _, entry in ipairs(root.reissued) do
@@ -703,14 +813,18 @@ local function readSeals()
 	end
 	for _, page in ipairs(space.listPages()) do
 		if string.sub(page.name, 1, #folder) == folder then
-			local data = readBlock(page.name)
-			if data and type(data.page) == "string" and recordPage(data.page) == page.name then names[data.page] = true end
+			local blocks = readBlocks(page.name)
+			for _, data in ipairs(blocks or {}) do
+				if type(data.page) == "string" and recordPage(data.page) == page.name then names[data.page] = true end
+			end
+			local short = string.sub(page.name, #folder + 1)
+			if not blocks and #short == 32 and string.match(short, "^%x+$") then table.insert(unreadable, page.name) end
 		end
 	end
-	local out = { pages = {}, acks = {}, reissued = {}, nextId = root.nextId }
+	local out = { pages = {}, acks = {}, reissued = {}, nextId = root.nextId, unreadable = unreadable }
 	for _, name in ipairs(sortedKeys(names)) do
 		local record = readRecord(name, root)
-		out.pages[name] = record.seal
+		if record.seal then out.pages[name] = record.seal end
 		if next(record.acks) ~= nil then out.acks[name] = record.acks end
 		for _, entry in ipairs(record.reissued) do table.insert(out.reissued, entry) end
 	end
@@ -730,11 +844,15 @@ end
 -----------------------------------------------------------------------
 -- ITAM.sealOf(name)
 --
--- The seal entry of a page, nil when it is not sealed
+-- The seal entry of a page, nil when it is not sealed. A record that
+-- cannot be read gives an entry no text fits: the page counts as changed
+-- and not as free to change.
 -----------------------------------------------------------------------
 function ITAM.sealOf(name)
 	if name == nil then return nil end
-	return readRecord(name).seal
+	local record = readRecord(name)
+	if record.broken then return { sha256 = "unreadable" } end
+	return record.seal
 end
 
 -----------------------------------------------------------------------
@@ -789,7 +907,9 @@ end
 -----------------------------------------------------------------------
 local function setSeal(run, name, entry, again)
 	if run then
-		local old = ITAM.sealOf(name)
+		local record = readRecord(name)
+		if record.broken then writeRecord(record) end -- the error, before anything is journaled
+		local old = record.seal
 		journaled(run, { kind = "seal", name = name, existed = old ~= nil, old = old })
 	end
 	changeRecord(name, function(record)
@@ -838,18 +958,6 @@ function ITAM.seal(name)
 end
 
 -----------------------------------------------------------------------
--- readRun(id)
---
--- The journal of a run, { run, at, by, entries }, nil when there is none
------------------------------------------------------------------------
-local function readRun(id)
-	local data = readBlock(runPage(id))
-	local entries = data and entriesOf(data.entries) or {}
-	if #entries == 0 then return nil end
-	return { run = tostring(id), at = data.at, by = data.by, entries = entries }
-end
-
------------------------------------------------------------------------
 -- ITAM.unfinishedJournals(), ITAM.unfinishedJournal()
 --
 -- The journals of the runs that did not finish, oldest first (a run that
@@ -859,11 +967,10 @@ end
 function ITAM.unfinishedJournals()
 	local list, prefix = {}, runPage("")
 	local old = readRoot().journal
-	if old then table.insert(list, old) end
+	if old then table.insert(list, withMoved(old)) end
 	for _, page in ipairs(space.listPages()) do
 		if string.sub(page.name, 1, #prefix) == prefix then
 			local journal = readRun(string.sub(page.name, #prefix + 1))
-			-- a copy of the old page that migrateSeals has written already is the same run
 			if journal and not (old and old.run == journal.run) then table.insert(list, journal) end
 		end
 	end
@@ -876,25 +983,68 @@ function ITAM.unfinishedJournal()
 end
 
 -----------------------------------------------------------------------
--- ITAM.rewind(id)
+-- ITAM.rewindBlockers(id)
+--
+-- The pages that hold neither what the run wrote nor what they held
+-- before it: somebody changed them since, and a rewind would lose that.
+-- The journal of an older ITAM does not say what the run wrote (`new`);
+-- its pages are never listed.
+-----------------------------------------------------------------------
+function ITAM.rewindBlockers(id)
+	local journal = readRun(id)
+	local known, unsure = {}, {}
+	for _, entry in ipairs(journal and journal.entries or {}) do
+		if entry.kind == "page" then
+			known[entry.name] = known[entry.name] or {}
+			known[entry.name][entry.existed and sha(entry.old) or "deleted"] = true
+			if entry.new then known[entry.name][entry.new] = true else unsure[entry.name] = true end
+		end
+	end
+	local list = {}
+	for _, name in ipairs(sortedKeys(known)) do
+		local text = readText(name)
+		if not unsure[name] and not known[name][text and sha(text) or "deleted"] then table.insert(list, name) end
+	end
+	return list
+end
+
+-----------------------------------------------------------------------
+-- ITAM.forgetRun(id)
+--
+-- Drops the journal of a run and leaves the pages as they are: for a run
+-- that cannot be rewound any more
+-----------------------------------------------------------------------
+function ITAM.forgetRun(id)
+	migrateSeals()
+	dropBlock(runPage(id), "The journal of a run.", { run = id })
+end
+
+-----------------------------------------------------------------------
+-- ITAM.rewind(id, force)
 --
 -- Replays the journal of a run backwards: every page gets back the text
 -- it had (or is deleted when it did not exist), every seal its old
--- entry; then the journal goes. Without `id` all unfinished runs, the
--- newest first. The counter goes back only if nobody has taken a number
--- since.
+-- entry; then the journal goes. Nothing is done when a page changed
+-- since (ITAM.rewindBlockers), unless with `force`: what a failing run
+-- does with its own journal. Without `id` all unfinished runs, the newest
+-- first. The counter goes back only if nobody has taken a number since.
 --
--- Returns: the number of entries replayed
+-- Returns: the number of entries replayed, and why nothing was
 -----------------------------------------------------------------------
-function ITAM.rewind(id)
+function ITAM.rewind(id, force)
 	migrateSeals()
 	if id == nil then
 		local journals, count = ITAM.unfinishedJournals(), 0
-		for i = #journals, 1, -1 do count = count + ITAM.rewind(journals[i].run) end
+		for i = #journals, 1, -1 do
+			local replayed = ITAM.rewind(journals[i].run, force)
+			count = count + replayed
+		end
 		return count
 	end
 	local journal = readRun(id)
-	if not journal then return 0 end
+	if not journal then return 0, "there is no such run" end
+	local blockers = force and {} or ITAM.rewindBlockers(id)
+	if #blockers > 0 then return 0, "changed since: " .. table.concat(blockers, ", ") end
 	local entries = journal.entries
 	for i = #entries, 1, -1 do
 		local entry = entries[i]
@@ -2238,7 +2388,7 @@ local function moveSeals(renames, me)
 	local moved, intact = {}, {}
 	for _, pair in ipairs(renames) do
 		local old = readRecord(pair.from)
-		if old.seal and not ITAM.sealOf(pair.to) then
+		if old.seal and not old.broken and not ITAM.sealOf(pair.to) then
 			local text = diskText(pair.to)
 			local same = text ~= nil and sha(text) == old.seal.sha256
 			-- the new record first: a failure in between leaves a seal too many, never one too few
@@ -2438,13 +2588,14 @@ local function beforeWrite(run)
 end
 
 -----------------------------------------------------------------------
--- journalPage(run, name)
+-- journalPage(run, name, text)
 --
 -- Records what a page holds now (its text, or that it does not exist)
+-- and the hash of what the run is about to write (nil: it deletes it)
 -----------------------------------------------------------------------
-local function journalPage(run, name)
+local function journalPage(run, name, text)
 	local old = readText(name)
-	journaled(run, { kind = "page", name = name, existed = old ~= nil, old = old })
+	journaled(run, { kind = "page", name = name, existed = old ~= nil, old = old, new = text and sha(text) or "deleted" })
 end
 
 -----------------------------------------------------------------------
@@ -2469,7 +2620,7 @@ local function makeCtx(run, transition)
 	end
 	function ctx.write(name, text)
 		beforeWrite(run)
-		journalPage(run, name)
+		journalPage(run, name, text)
 		writeText(name, text)
 	end
 	function ctx.delete(name)
@@ -2617,7 +2768,7 @@ local function attempt(run, transition)
 		return "ok"
 	end
 	local message = tostring(err)
-	if run.journal then ITAM.rewind(run.id) end
+	if run.journal then ITAM.rewind(run.id, true) end
 	if string.find(message, CHANGED, 1, true) then return "changed" end
 	return "failed", message
 end

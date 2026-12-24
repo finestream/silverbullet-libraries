@@ -246,9 +246,12 @@ picker:
 
 So browsers that work on **different** decisions at the same time do not write the
 same page. Two of them that change the **same** decision at the same moment still
-can: the later write counts, or SilverBullet's sync keeps a copy of the page with
-`conflicted` in its name, which ITAM ignores; look at the detection page then. Two
-decisions submitted at the same moment may get the same `id`.
+can. SilverBullet's sync then writes both versions into the page, between conflict
+markers: ITAM reads both, and the newer seal counts, with the acknowledgements and
+the `reissued` records of both. Where the sync keeps a copy of the page instead (with
+`conflicted` in its name), ITAM ignores the copy. The detection page shows a decision
+whose seal does not fit then. Two decisions submitted at the same moment may get the
+same `id`.
 
 **Update from 0.11.5 or older.** Those versions kept everything in the one page
 `dr.seals`. Its content counts as it is and moves to the new pages with the first
@@ -256,9 +259,10 @@ change ITAM makes (a transition, a rename, an acknowledgement; or at once with
 `ITAM.migrateSeals()`), so there is nothing to do but this: **reload every open
 client after the update** (*System: Reload*). A client that still runs the old
 version does not see the seals that have moved, and shows these decisions as not
-sealed. What it seals itself is taken over with the next change. If the old page
-cannot be read (conflict markers), ITAM refuses to change anything until its
-`yaml` block is repaired. To go back to the old version, restore the page
+sealed. What it seals itself is taken over with the next change; what it withdraws,
+moves or renames leaves a seal behind, which the detection page shows. If the old page
+cannot be read (also with conflict markers in the old seals), ITAM refuses to change
+anything until its `yaml` block is repaired. To go back to the old version, restore the page
 `dr.seals` with *Revision: Page History*.
 
 **Every open client must reload after the workflow is set or changed**
@@ -577,9 +581,16 @@ always, an empty one saying *none*:
 - **Seals issued again**: the record, newest first, with the page, the time, the
   person and the kind: `rename` (by ITAM after a rename, with the old and the new
   name; see **Links** below) or `manual` (**Re-issue**). It is kept for good;
-- **Unfinished run**, each with **Rewind**: a run died after its first write, and its
-  journal is replayed backwards. A run that is going in another browser right now
-  shows here for a moment too: look at the time and the person before you rewind;
+- **Seal pages that cannot be read**: somebody edited or damaged one. Its decision
+  shows as changed and cannot be sealed until the `yaml` block is repaired, for
+  example with *Revision: Page History*;
+- **Unfinished run**, each with **Rewind**: a run died after its first write. After a
+  question that names the pages, its journal is replayed backwards. When a page was
+  changed since, the run cannot be rewound, and the question is whether to forget it,
+  which leaves the pages as they are. A run that is going in another browser right now
+  shows here for a moment too: look at the time and the person first. A run of an older
+  ITAM that was moved (see **Update from 0.11.5 or older**) says so: it may have
+  finished, and ITAM cannot tell whether its pages changed since;
 - **Configuration check**: what `ITAM.checkWorkflow` found. A refused workflow is
   not in use (no bar, no seals); information is unreachable states, transitions
   nobody can run, and automatic transitions from the same state with their order.
