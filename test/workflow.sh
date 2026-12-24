@@ -72,7 +72,7 @@ LUA
 case_() {
 	local name=$1 body=$2 result
 	# every case starts from the default workflow and no unfinished run, whatever an earlier case left behind
-	result=$(lua "$PRELUDE"$'\nITAM.useWorkflow(ITAM.workflows.default)\nif ITAM.realConfig then ITAM.config = ITAM.realConfig end\nif ITAM.unfinishedJournal() then ITAM.rewind() end\nITAM.running = false\n'"$body"$'\nreturn table.concat(F, "; ")')
+	result=$(lua "$PRELUDE"$'\nITAM.useWorkflow(ITAM.workflows.default)\nif ITAM.realConfig then ITAM.config = ITAM.realConfig end\nif ITAM.unfinishedJournal() then ITAM.rewind(nil, true) end\nITAM.running = false\n'"$body"$'\nreturn table.concat(F, "; ")')
 	if [ -z "$result" ]; then
 		passed=$((passed + 1))
 		echo "ok   $name"
@@ -1657,17 +1657,16 @@ check(not listed(ITAM.drReport({ pages = pages }).orphans, orphan), "no longer l
 -- Rewind: an unfinished run is listed and replayed
 local original = draftText()
 put("Decision/Drafts/DetJournal", original .. "half done\n")
-local seals = ITAM.config().dr.seals
-local data = ITAM.io.readSeals()
-data.journal = { run = "x", entries = { { kind = "page", name = "Decision/Drafts/DetJournal", existed = true, old = original } } }
-ITAM.io.writeSeals(data)
+space.writePage(ITAM.config().dr.seals .. "/Run x", "```yaml\n" .. yaml.stringify({ run = "x", at = "2026-01-01T10:00:00", by = "bob",
+	entries = { { kind = "page", name = "Decision/Drafts/DetJournal", existed = true, old = original } } }) .. "```\n")
 report = ITAM.drReport({ pages = pages })
-check(report.journal ~= nil, "the unfinished run is listed")
-eq(report.journal and report.journal.entries, 1, "its entries")
+eq(#report.journals, 1, "the unfinished run is listed")
+eq(report.journals[1] and report.journals[1].entries, 1, "its entries")
+check(string.find(ITAM.views.drChanged().html.outerHTML, "started 2026-01-01T10:00:00 by bob", 1, true), "when and by whom")
 check(string.find(ITAM.views.drChanged().html.outerHTML, "Rewind", 1, true), "Rewind is offered")
 eq(ITAM.rewind(), 1, "replayed")
 eq(get("Decision/Drafts/DetJournal"), original, "the page is back")
-eq(ITAM.drReport({ pages = pages }).journal, nil, "journal cleared")
+eq(#ITAM.drReport({ pages = pages }).journals, 0, "journal cleared")
 -- the check of the configuration
 ITAM.useWorkflow({ states = { a = {}, b = {}, c = {} }, transitions = {
 	{ name = "one", from = "a", to = "b" }, { name = "lost", from = "c", to = "a" } } })
@@ -1931,6 +1930,9 @@ local ok2, why2 = run("Decision/Drafts/LagF", "approve")
 space.deletePage = realDelete
 check(not ok2, "the run fails")
 check(why2 and string.find(why2, "cannot delete Decision/Drafts/LagF", 1, true), "the reason names the page: " .. tostring(why2))
+eq(#ITAM.unfinishedJournals(), 0, "the rewound run is not listed, although its journal page could not be deleted")
+eq(fmOf("Decision/Drafts/LagF").status, "proposed", "the page is as before")
+eq(ITAM.sealState("Decision/Drafts/LagF"), "sealed", "and sealed")
 clean("LagF")
 '
 
@@ -2485,6 +2487,356 @@ eq(ITAM.versionPlan(A, other, changed(other)), nil, "not tagged dr: nil")
 cleanAll()
 '
 
+# The pages below the seals page: one per decision, one per run (workflow.lua, "Seals"), and the move of
+# what the one page of 0.11.5 and older held.
+read -r -d '' SEP <<'LUA'
+local ROOT = ITAM.config().dr.seals
+local A, B, C = "Decision/Approved/SepA", "Decision/Approved/SepB", "Decision/Approved/SepC"
+local function has(text, needle) return text ~= nil and string.find(text, needle, 1, true) ~= nil end
+local function pageOf(name) return ROOT .. "/" .. string.sub(crypto.sha256(name), 1, 32) end
+local function forget(name) ITAM.io.changeRecord(name, function(r) r.seal, r.acks, r.reissued = nil, {}, {} end) end
+local function cleanSep()
+	for _, name in ipairs({ A, B, C }) do forget(name) wipe(name) end
+	for _, short in ipairs({ "SepA", "SepB" }) do forget("Decision/Drafts/" .. short) clean(short) end
+end
+-- the seals page as 0.11.5 wrote it
+local function oldPage(data)
+	space.writePage(ROOT, "# ITAM seals\n\nWritten by ITAM; do not edit.\n\n```yaml\n" .. yaml.stringify(data) .. "```\n")
+end
+local function seal(sha, at) return { sha256 = sha, version = 1, sealed = at, by = "bob" } end
+-- the pages written or deleted while `work` runs
+local function touched(work)
+	local write0, delete0, names = space.writePage, space.deletePage, {}
+	space.writePage = function(name, text) names[name] = true return write0(name, text) end
+	space.deletePage = function(name) names[name] = true return delete0(name) end
+	local ok, err = pcall(work)
+	space.writePage, space.deletePage = write0, delete0
+	check(ok, "no error: " .. tostring(err))
+	return names
+end
+LUA
+
+case_ "seal pages: two decisions share no page, also not in a run" "$SEP"'
+cleanSep()
+local pair = "@" .. ME .. ", @bob"
+for _, short in ipairs({ "SepA", "SepB" }) do
+	put("Decision/Drafts/" .. short, draftText(pair))
+	local ok, why = run("Decision/Drafts/" .. short, "submit")
+	check(ok, "submit: " .. tostring(why))
+end
+local first = touched(function() check(run("Decision/Drafts/SepA", "approve"), "approve A") end)
+local second = touched(function() check(run("Decision/Drafts/SepB", "approve"), "approve B") end)
+check(first[pageOf("Decision/Drafts/SepA")], "the record of A is written")
+check(second[pageOf("Decision/Drafts/SepB")], "the record of B is written")
+for name in pairs(first) do check(not second[name], "both write " .. name) end
+check(not first[ROOT], "the page they all share is not written")
+local text = get(pageOf("Decision/Drafts/SepA"))
+check(has(text, "page: Decision/Drafts/SepA") and has(text, "hide: true") and not has(text, "null"), "the record page: " .. tostring(text))
+eq(#ITAM.unfinishedJournals(), 0, "no journal is left")
+local runs = 0
+for name in pairs(first) do
+	if has(name, ROOT .. "/Run ") then
+		runs = runs + 1
+		eq(ITAM.io.read(name), nil, "the page of the run is gone")
+	end
+end
+eq(runs, 1, "the run had a page of its own")
+cleanSep()
+eq(get(pageOf("Decision/Drafts/SepA")) and "there" or nil, nil, "a record with nothing in it has no page")
+eq(ITAM.sealOf("Decision/Drafts/SepA"), nil, "no seal")
+'
+
+case_ "seal pages: the run of another browser: its journal stays, a failing run rewinds its own" "$SEP"'
+cleanSep()
+decisionText = "---\ntags: dr\nstatus: a\nversion: 1\n---\nBody\n"
+put(A, "other, half done\n")
+space.writePage(ROOT .. "/Run other", "```yaml\n" .. yaml.stringify({ run = "other", at = "2026-01-01T10:00:00", by = "bob",
+	entries = { { kind = "page", name = A, existed = true, old = "other, before\n" } } }) .. "```\n")
+put(B, decisionText)
+ITAM.useWorkflow({ states = { a = {}, b = { sealed = true } }, transitions = { { name = "go", from = "a", to = "b",
+	actions = { function(ctx) ctx.write(ctx.page, ctx.text .. "more\n") ctx.seal(ctx.page) error("boom") end } } } })
+local ok = ITAM.run(B, "go")
+check(not ok, "the run fails")
+eq(get(B), decisionText, "its page is rewound")
+eq(ITAM.sealOf(B), nil, "and its seal")
+eq(get(A), "other, half done\n", "the page of the other run is untouched")
+eq(#ITAM.unfinishedJournals(), 1, "the other journal is still there")
+eq(ITAM.rewind("nobody"), 0, "an unknown run rewinds nothing")
+eq(ITAM.rewind("other"), 1, "rewound by its id")
+eq(get(A), "other, before\n", "its page is back")
+eq(#ITAM.unfinishedJournals(), 0, "no journal is left")
+-- a number another browser took since is not given out again
+local before = ITAM.io.readSeals().nextId
+ITAM.useWorkflow({ states = { a = {}, b = {} }, transitions = { { name = "go", from = "a", to = "b",
+	actions = { ITAM.actions.assignId, function(ctx)
+		space.writePage(ROOT, "```yaml\nnextId: 9000\n```\n")
+		error("boom")
+	end } } } })
+ITAM.run(B, "go")
+eq(ITAM.io.readSeals().nextId, 9000, "the counter stays where the other browser put it")
+space.writePage(ROOT, "```yaml\n" .. yaml.stringify({ nextId = before }) .. "```\n")
+cleanSep()
+'
+
+case_ "migration: the old page is read as it is, moves with the first write, and nothing is lost" "$SEP"'
+cleanSep()
+local nextId = ITAM.io.readSeals().nextId or 5
+put(A, "a\n")
+put(B, "b\n")
+local shaA = ITAM.io.sha("a\n")
+local again = { page = A, at = "2026-01-02T10:00:00", by = "bob", kind = "manual", was = "x", now = shaA }
+local gone_ = { page = C, at = "2026-01-01T10:00:00", by = "bob", kind = "manual", was = "x", now = "y" }
+oldPage({ nextId = nextId, pages = { [A] = seal(shaA, "2026-01-01T10:00:00"), [B] = seal("bbb", "2026-01-01T10:00:00") },
+	acks = { [A] = { bob = { version = 1, date = "2026-01-01" } } }, reissued = { gone_, again } })
+local function whole(when)
+	local data = ITAM.io.readSeals()
+	eq(ITAM.sealState(A), "sealed", when .. ": A")
+	eq(ITAM.sealState(B), "changed", when .. ": B")
+	eq(((data.acks[A] or {}).bob or {}).version, 1, when .. ": the acknowledgement")
+	local mine = {}
+	for _, entry in ipairs(data.reissued) do
+		if entry.page == A or entry.page == C then table.insert(mine, entry.page) end
+	end
+	eq(table.concat(mine, "|"), C .. "|" .. A, when .. ": the records, oldest first")
+	eq(data.nextId, nextId, when .. ": the counter")
+end
+local names = touched(function() whole("before") ITAM.drReport() end)
+eq(next(names), nil, "reading writes nothing")
+-- the first write, on another decision
+names = touched(function() ITAM.io.changeRecord("Decision/Approved/SepC", function() end) end)
+check(names[pageOf(A)] and names[pageOf(B)] and names[pageOf(C)] and names[ROOT], "everything is moved")
+whole("after")
+check(not has(get(ROOT), "sha256") and has(get(ROOT), "nextId: " .. nextId), "the old page holds the counter only")
+eq(next(touched(function() eq(ITAM.migrateSeals(), 0, "a second time") end)), nil, "and writes nothing")
+cleanSep()
+'
+
+case_ "migration: started again after a stop, the old page comes back, an old client seals" "$SEP"'
+cleanSep()
+local nextId = ITAM.io.readSeals().nextId
+local old = { nextId = nextId, pages = { [A] = seal("a1", "2026-01-01T10:00:00"), [B] = seal("b1", "2026-01-01T10:00:00") },
+	acks = { [A] = { bob = { version = 1, date = "2026-01-01" }, carol = { version = 3, date = "2026-01-01" } } },
+	reissued = { { page = A, at = "2026-01-01T10:00:00", by = "bob", kind = "manual", was = "x", now = "a1" } } }
+oldPage(old)
+-- it stops at the second write
+local write0, count = space.writePage, 0
+space.writePage = function(name, text)
+	count = count + 1
+	if count == 2 then error("no connection") end
+	return write0(name, text)
+end
+local ok = pcall(ITAM.migrateSeals)
+space.writePage = write0
+check(not ok, "it stopped")
+check(has(get(ROOT), "a1") and has(get(ROOT), "b1"), "the old page is whole")
+eq((ITAM.sealOf(A) or {}).sha256, "a1", "A counts")
+eq((ITAM.sealOf(B) or {}).sha256, "b1", "B counts")
+eq(ITAM.migrateSeals(), 2, "started again")
+local r = ITAM.io.record(A)
+eq(#r.reissued, 1, "a record is not doubled")
+-- the old page comes back (a second browser that had it still): what is newer on the page of the decision stays
+ITAM.io.changeRecord(A, function(rec)
+	rec.seal = seal("a2", "2026-01-05T10:00:00")
+	rec.acks.bob = { version = 2, date = "2026-01-05" }
+end)
+oldPage(old)
+eq((ITAM.sealOf(A) or {}).sha256, "a2", "the newer seal counts before the move")
+ITAM.migrateSeals()
+r = ITAM.io.record(A)
+eq((r.seal or {}).sha256, "a2", "and after it")
+eq(r.acks.bob and r.acks.bob.version, 2, "the acknowledgement of the higher version")
+eq(r.acks.carol and r.acks.carol.version, 3, "of each person")
+eq(#r.reissued, 1, "still one record")
+-- a client with an older ITAM seals again
+oldPage({ pages = { [B] = seal("b9", "2026-01-09T10:00:00") }, nextId = nextId })
+ITAM.migrateSeals()
+eq((ITAM.sealOf(B) or {}).sha256, "b9", "its newer seal is taken over")
+eq((ITAM.sealOf(A) or {}).sha256, "a2", "the others stay")
+eq(ITAM.io.readSeals().nextId, nextId, "the counter")
+cleanSep()
+'
+
+case_ "migration: an unfinished run of the old page, a removed seal, a page that cannot be read" "$SEP"'
+cleanSep()
+local nextId = ITAM.io.readSeals().nextId
+put(A, "half done\n")
+oldPage({ nextId = nextId, pages = { [A] = seal("new", "2026-01-02T10:00:00"), [B] = seal("b1", "2026-01-01T10:00:00") }, acks = {},
+	journal = { run = "1700000000", entries = { { kind = "seal", name = A, existed = true, old = seal("old", "2026-01-01T10:00:00") },
+		{ kind = "page", name = A, existed = true, old = "before\n" } } } })
+eq(#ITAM.unfinishedJournals(), 1, "the run is listed before the move")
+ITAM.migrateSeals()
+eq(#ITAM.unfinishedJournals(), 1, "and after it")
+eq(ITAM.rewind("1700000000"), 2, "it can be rewound")
+eq(get(A), "before\n", "the page")
+eq((ITAM.sealOf(A) or {}).sha256, "old", "the seal")
+-- Remove on a space that has not moved yet: the seal does not come back from the old page
+oldPage({ nextId = nextId, pages = { [C] = seal("c1", "2026-01-01T10:00:00") } })
+wipe(C)
+check(ITAM.drRemoveSeal(C), "removed")
+eq(ITAM.sealOf(C), nil, "and stays removed")
+-- conflict markers in the old page: nothing is overwritten
+local broken = "# ITAM seals\n\n```yaml\npages:\n<<<<<<< a\n  x: { sha256: a }\n=======\n  y: { sha256: b }\n>>>>>>> b\n```\n"
+space.writePage(ROOT, broken)
+local ok, why = pcall(ITAM.seal, A)
+check(not ok and has(tostring(why), "cannot be read"), "refused: " .. tostring(why))
+eq(get(ROOT), broken, "the page is untouched")
+-- its decisions do not pass for free to change, also without a workflow
+local text = "---\ntags: dr\nstatus: accepted\nversion: 1\n---\nx\n"
+put(B, text)
+eq(ITAM.sealState(B), "changed", "it may be sealed in there")
+local report = ITAM.drReport({ pages = { B } })
+eq(report.unreadable[1], ROOT, "the page to repair is listed")
+eq(#report.unsealed, 0, "not offered for Seal all")
+eq(report.changed[1] and report.changed[1].page, B, "listed as changed")
+ITAM.useWorkflow(nil)
+local got = ITAM.newVersion(B)
+ITAM.useWorkflow(ITAM.workflows.default)
+eq(got, nil, "New Version refuses")
+eq(get(B), text, "the decision is untouched")
+-- a damaged journal is not silent
+space.writePage(ROOT .. "/Run bad", "```yaml\nrun: {\n```\n")
+check(has(table.concat(ITAM.io.readSeals().unreadable, "|"), ROOT .. "/Run bad"), "a damaged journal is listed")
+space.deletePage(ROOT .. "/Run bad")
+space.writePage(ROOT, "```yaml\n" .. yaml.stringify({ nextId = nextId }) .. "```\n")
+cleanSep()
+'
+
+case_ "seal pages: conflict markers of the sync are merged, an unreadable page is never overwritten" "$SEP"'
+cleanSep()
+local nextId = ITAM.io.readSeals().nextId or 5
+-- the counter, raised by two browsers
+space.writePage(ROOT, "```yaml\n<<<<<<< SB sha256:aa\nnextId: 9001\n||||||| SB BASE sha256:cc\nnextId: 9000\n=======\nnextId: 9002\n>>>>>>> SB sha256:bb\n```\n")
+eq(ITAM.io.readSeals().nextId, 9002, "the higher number")
+put(A, "a\n")
+ITAM.seal(A)
+eq(ITAM.sealState(A), "sealed", "the space is not blocked")
+-- the record, changed by two browsers
+put(A, "b\n")
+local function side(sha, at, who, version) return "seal:\n  sha256: " .. sha .. "\n  sealed: \"" .. at .. "\"\nacks:\n  " .. who .. ":\n    version: "
+	.. version .. "\nreissued:\n  - page: " .. A .. "\n    at: \"" .. at .. "\"\n    kind: manual\n" end
+space.writePage(pageOf(A), "```yaml\npage: " .. A .. "\n<<<<<<< SB sha256:aa\n" .. side(ITAM.io.sha("b\n"), "2026-02-02T10:00:00", "bob", 1)
+	.. "||||||| SB BASE sha256:cc\nseal:\n  sha256: old\n=======\n" .. side("older", "2026-02-01T10:00:00", "carol", 2) .. ">>>>>>> SB sha256:bb\n```\n")
+eq(ITAM.sealState(A), "sealed", "the newer seal counts")
+ITAM.io.changeRecord(A, function() end)
+local r = ITAM.io.record(A)
+check(not has(get(pageOf(A)), "<<<<"), "the next write resolves it")
+check(r.acks.bob and r.acks.carol, "both acknowledgements")
+eq(#r.reissued, 2, "both records")
+eq(ITAM.sealState(A), "sealed", "still the newer seal")
+-- a page that is damaged in another way
+local text = "---\ntags: dr\nstatus: accepted\nversion: 1\n---\nx\n"
+put(B, text)
+ITAM.seal(B)
+local damaged = "```yaml\npage: " .. B .. "\nseal: {\n```\n"
+space.writePage(pageOf(B), damaged)
+eq(ITAM.sealState(B), "changed", "not free to change")
+for what, work in pairs({ seal = function() ITAM.seal(B) end, change = function() ITAM.io.changeRecord(B, function() end) end,
+	move = function() oldPage({ nextId = 5, pages = { [B] = seal("b1", "2026-01-01T10:00:00") } }) ITAM.migrateSeals() end }) do
+	local ok, why = pcall(work)
+	check(not ok and has(tostring(why), "cannot be read") and has(tostring(why), B), what .. ": refused: " .. tostring(why))
+	eq(get(pageOf(B)), damaged, what .. ": the page is untouched")
+end
+check(has(get(ROOT), "b1"), "the old page keeps its seal")
+local report = ITAM.drReport({ pages = { B } })
+eq(report.unreadable[1], pageOf(B), "listed")
+eq(report.changed[1] and report.changed[1].page, B, "and its decision as changed")
+eq(#report.unsealed, 0, "not offered for Seal all")
+check(has(ITAM.views.drChanged().html.outerHTML, "Seal pages that cannot be read"), "the section")
+space.writePage(ROOT, "```yaml\n" .. yaml.stringify({ nextId = nextId }) .. "```\n")
+ITAM.io.write(pageOf(B), "```yaml\npage: " .. B .. "\n```\n")
+cleanSep()
+'
+
+case_ "a run that died: it is not rewound over later work; Rewind asks, and offers to forget it" "$SEP"'
+cleanSep()
+local name = "Decision/Drafts/SepA"
+local draft = draftText()
+put(name, draft .. "half done\n")
+local function dead(new)
+	put(ROOT .. "/Run dead", "```yaml\n" .. yaml.stringify({ run = "dead", at = "2026-01-01T10:00:00", by = "bob",
+		entries = { { kind = "page", name = name, existed = true, old = draft, new = new } } }) .. "```\n")
+end
+dead(ITAM.io.sha(draft .. "half done\n"))
+local confirm0, question, label, answer = ITAM.bar.confirm, nil, nil, false
+ITAM.bar.confirm = function(q, l) question, label = q, l return answer end
+eq(#ITAM.rewindBlockers("dead"), 0, "as the run left it")
+local ok, why = ITAM.drRewindAsking("dead")
+check(not ok and why == "cancelled", "Cancel")
+check(label == "Rewind" and has(question, name), "the question names the page")
+eq(#ITAM.unfinishedJournals(), 1, "Cancel changes nothing")
+-- somebody goes on with the page
+check(run(name, "submit"), "submit")
+local later = get(name)
+local count, reason = ITAM.rewind("dead")
+eq(count, 0, "refused")
+check(has(reason, name), "names the page: " .. tostring(reason))
+eq(get(name), later, "the later work stays")
+answer = true
+ok, why = ITAM.drRewindAsking("dead")
+check(ok, "forgotten: " .. tostring(why))
+eq(label, "Forget", "asked to forget")
+eq(get(name), later, "the page stays")
+eq(ITAM.sealState(name), "sealed", "and its seal")
+eq(#ITAM.unfinishedJournals(), 0, "the run is gone")
+-- as the run left it: rewound
+put(name, draft .. "half done\n")
+dead(ITAM.io.sha(draft .. "half done\n"))
+ok, why = ITAM.drRewindAsking("dead")
+check(ok, "rewound: " .. tostring(why))
+eq(get(name), draft, "the old text")
+-- the copy a sync conflict makes is no run
+dead("x")
+space.writePage(ROOT .. "/Run dead.conflicted-abcdef12", get(ROOT .. "/Run dead"))
+eq(#ITAM.unfinishedJournals(), 1, "the copy is not listed")
+space.deletePage(ROOT .. "/Run dead.conflicted-abcdef12")
+ITAM.forgetRun("dead")
+ITAM.bar.confirm = confirm0
+cleanSep()
+'
+
+case_ "migration: another browser finishes it meanwhile; an old client in the middle of a run" "$SEP"'
+cleanSep()
+local nextId = ITAM.io.readSeals().nextId
+local old = { nextId = nextId, pages = { [A] = seal("a1", "2026-01-01T10:00:00"), [B] = seal("b1", "2026-01-01T10:00:00") } }
+oldPage(old)
+-- before the second record is written the other browser has moved everything and removed a seal
+local write0, count = space.writePage, 0
+space.writePage = function(name, text)
+	local result = write0(name, text)
+	count = count + 1
+	if count == 1 then
+		write0(ROOT, "```yaml\nnextId: " .. nextId .. "\n```\n")
+	end
+	return result
+end
+local ok, why = pcall(ITAM.migrateSeals)
+space.writePage = write0
+check(ok, "no error: " .. tostring(why))
+check(ITAM.sealOf(A) == nil or ITAM.sealOf(B) == nil, "the removed seal does not come back")
+eq(count, 1, "nothing more is written")
+cleanSep()
+-- an old client writes its journal in two halves, with the move in between
+put(A, "a half\n")
+put(B, "b half\n")
+local function half(name, text)
+	oldPage({ nextId = nextId, pages = {}, acks = {}, journal = { run = "1700000001",
+		entries = { { kind = "page", name = name, existed = true, old = text } } } })
+end
+half(A, "a before\n")
+ITAM.migrateSeals()
+half(B, "b before\n")
+eq(#ITAM.unfinishedJournals(), 1, "one run")
+eq(#ITAM.unfinishedJournals()[1].entries, 2, "both halves, before the move")
+ITAM.migrateSeals()
+local journal = ITAM.unfinishedJournals()[1] or {}
+eq(#(journal.entries or {}), 2, "and after it")
+check(journal.moved and journal.at, "marked, with its time")
+check(has(ITAM.views.drChanged().html.outerHTML, "with an older ITAM"), "the detection page says so")
+eq(ITAM.rewind("1700000001"), 2, "rewound")
+check(get(A) == "a before\n" and get(B) == "b before\n", "both pages are back")
+cleanSep()
+'
+
 # A rename made in SilverBullet (index.renamePageCommand, what Page: Rename runs) and the seals.
 # The pages, a decision D that links P in every form, and what the seals page says about it.
 read -r -d '' REN <<'LUA'
@@ -2494,12 +2846,12 @@ local function has(text, needle) return text ~= nil and string.find(text, needle
 local function pause(ms) js.window.eval("new Promise(function (r) { setTimeout(r, " .. ms .. "); })") end
 local function cleanRen()
 	for _, name in ipairs({ P, Q, R, D, E, "Decision/Drafts/Ren" }) do wipe(name) end
-	local data = ITAM.io.readSeals()
 	for _, name in ipairs({ D, E, "Decision/Drafts/Ren" }) do
-		data.pages, data.acks = ITAM.io.without(data.pages, name), ITAM.io.without(data.acks, name)
+		ITAM.io.changeRecord(name, function(r) r.seal, r.acks = nil, {} end)
 	end
-	data = ITAM.io.without(data, "reissued")
-	ITAM.io.writeSeals(data)
+	for _, entry in ipairs(ITAM.io.readSeals().reissued) do
+		ITAM.io.changeRecord(entry.page, function(r) r.reissued = {} end)
+	end
 end
 -- a decision whose related and body are given
 local function decision(name, body, related, status)
@@ -2512,7 +2864,7 @@ local LINKS = "See [[Ren/P]], [[Ren/P|the page]] and [[Ren/P#Part]]."
 local function rename(from, to)
 	return system.invokeFunction("index.renamePageCommand", { oldPage = from, page = to })
 end
-local function record() return ITAM.io.reissued(ITAM.io.readSeals()) end
+local function record() return ITAM.io.readSeals().reissued end
 local function open(name)
 	editor.navigate(name)
 	for _ = 1, 40 do
@@ -2692,10 +3044,8 @@ case_ "rename: the sealed decision itself: entry and acknowledgements move; an e
 cleanRen()
 decision(D, "Body")
 ITAM.seal(D)
-local data = ITAM.io.readSeals()
-data.acks[D] = { bob = { version = 3, date = "2026-01-01" } }
-data.acks[E] = { carol = { version = 9, date = "2026-01-01" } }
-ITAM.io.writeSeals(data)
+ITAM.io.changeRecord(D, function(r) r.acks = { bob = { version = 3, date = "2026-01-01" } } end)
+ITAM.io.changeRecord(E, function(r) r.acks = { carol = { version = 9, date = "2026-01-01" } } end)
 local was = ITAM.sealOf(D)
 local flash0, said = editor.flashNotification, {}
 editor.flashNotification = function(message) if has(message, "ITAM:") then table.insert(said, message) end end
@@ -2705,7 +3055,7 @@ eq(table.concat(said, "|"), "ITAM: the seal moved with the page: " .. E, "the no
 eq(ITAM.sealState(E), "sealed", "sealed under the new name")
 eq(ITAM.sealOf(D), nil, "no entry under the old name")
 eq((ITAM.sealOf(E) or {}).sha256, was.sha256, "the same seal")
-data = ITAM.io.readSeals()
+local data = ITAM.io.readSeals()
 check(data.acks[D] == nil and data.acks[E] and data.acks[E].bob ~= nil, "the acknowledgements moved")
 check(data.acks[E] and data.acks[E].carol == nil, "those of an earlier page of that name are gone")
 local r = record()[1] or {}

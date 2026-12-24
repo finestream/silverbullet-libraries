@@ -72,7 +72,7 @@ ITAM.defaults = {
 		-- Where the versions of decisions are archived (ITAM.newVersion), with or without a
 		-- trailing "/"; nil: the subfolder `Archive` of the decision's own folder
 		archive = nil,
-		-- The page that holds the seals, the acknowledgements and the journal
+		-- The seals page: the seals, the acknowledgements and the journals are pages below it
 		seals = "Library/Finestream/ITAM Seals",
 		-- The lifecycle: the `status` values of a decision in their order; the
 		-- first is what a new decision gets. An entry is a name, or a table
