@@ -248,14 +248,45 @@ changes. Set it to `"default"` (or to your own table `{ states, transitions }`,
 see `ITAM.workflows.default`) and ITAM runs the lifecycle of a decision: its
 `states` replace `dr.statuses`, a transition is run with
 `ITAM.run(page, transition)` (`ITAM.available(page)` lists what a page may do),
-and every page that enters a state with `sealed` is sealed in the page named by
-`dr.seals` (default `Library/Finestream/ITAM Seals`). The default workflow keeps
+and every page that enters a state with `sealed` is sealed (see **Where the seals
+are** below). The default workflow keeps
 a decision in `Decision/Drafts/`, `Decision/Approved/` and `Decision/Archive/`.
+
+**Where the seals are.** Below the page named by `dr.seals` (default
+`Library/Finestream/ITAM Seals`), written by ITAM only and hidden from the page
+picker:
+
+- one page per decision, named by a hash of the decision's name, with its `page`,
+  its `seal`, the `acks` (acknowledgements) and `reissued`, the lasting record of
+  the seals issued again: page, time, person, kind, old and new hash, renames;
+- `Run <id>`, the journal of a run, while the run goes;
+- `dr.seals` itself holds the counter for the next `id`.
+
+So browsers that work on **different** decisions at the same time do not write the
+same page. Two of them that change the **same** decision at the same moment still
+can. SilverBullet's sync then writes both versions into the page, between conflict
+markers: ITAM reads both, and the newer seal counts, with the acknowledgements and
+the `reissued` records of both. Where the sync keeps a copy of the page instead (with
+`conflicted` in its name), ITAM ignores the copy. The detection page shows a decision
+whose seal does not fit then. Two decisions submitted at the same moment may get the
+same `id`.
+
+**Update from 0.11.5 or older.** Those versions kept everything in the one page
+`dr.seals`. Its content counts as it is and moves to the new pages with the first
+change ITAM makes (a transition, a rename, an acknowledgement; or at once with
+`ITAM.migrateSeals()`), so there is nothing to do but this: **reload every open
+client after the update** (*System: Reload*). A client that still runs the old
+version does not see the seals that have moved, and shows these decisions as not
+sealed. What it seals itself is taken over with the next change; what it withdraws,
+moves or renames leaves a seal behind, which the detection page shows. If the old page
+cannot be read (also with conflict markers in the old seals), ITAM refuses to change
+anything until its `yaml` block is repaired. To go back to the old version, restore the page
+`dr.seals` with *Revision: Page History*.
 
 **Every open client must reload after the workflow is set or changed**
 (*System: Reload*, then *Space: Reindex*): a tab that still has the old
 configuration does not know the workflow. Such a client does not write into a
-sealed decision: the seals page is part of the space, so a page with a seal
+sealed decision: the seals are part of the space, so a page with a seal
 entry is refused by `ITAM.versionPlan` and `ITAM.newVersion` with a reason that
 says to reload, and the review of a change proposal shows that reason.
 
@@ -264,7 +295,7 @@ says to reload, and the review of a change proposal shows that reason.
   enter a state twice in a run; a manual vote may have `to = from`.
 - Actions (`ITAM.actions.*`) and your own functions change pages only through
   `ctx.write`, `ctx.delete`, `ctx.seal`, `ctx.unseal` and `ctx.setFrontmatter`;
-  these record what was there in a journal in the seals page, and a failing
+  these record what was there in the journal of the run, and a failing
   action replays it backwards. A page that changed since the run read it makes
   the run start once more, then give up.
 - An action of your own that assigns the `id` (it calls `ITAM.actions.assignId(ctx)`
@@ -549,7 +580,11 @@ always, an empty one saying *none*:
 
 - **Changed since sealed**: pages in a sealed state whose text differs from
   their seal (the hash is `crypto.sha256` of the page with line endings
-  normalised to LF, so CRLF against LF is no change);
+  normalised to LF, so CRLF against LF is no change), each with **Re-issue**:
+  after a question (Cancel first) the seal is taken over the page as it is now
+  (`ITAM.drReissue(page)`). Look at the change first, with *Revision: Page
+  History*. Votes cast on the old text are not carried over; they show under
+  *Votes that no longer count*. There is no button for all of them;
 - **In a sealed state and not sealed**, with **Seal all**: after one
   confirmation that names the pages, ITAM seals them as they are now. Pages that
   changed are not sealed this way: look at them first, and undo an accidental
@@ -561,8 +596,20 @@ always, an empty one saying *none*:
   acknowledgements of that page); without a workflow in use the section is
   **Seals left without a workflow**, which lists every entry, pages that exist
   included;
-- **Unfinished run**, with **Rewind**: a run died after its first write, and the
-  journal in the seals page is replayed backwards;
+- **Seals issued again**: the record, newest first, with the page, the time, the
+  person and the kind: `rename` (by ITAM after a rename, with the old and the new
+  name; see **Links** below) or `manual` (**Re-issue**). It is kept for good;
+- **Seal pages that cannot be read**: somebody edited or damaged one. The decision
+  shows as changed and cannot be sealed until the `yaml` block is repaired, for
+  example with *Revision: Page History*. For the page `dr.seals` itself that holds
+  for every decision; for a page `Run <id>` its run cannot be rewound;
+- **Unfinished run**, each with **Rewind**: a run died after its first write. After a
+  question that names the pages, its journal is replayed backwards. When a page was
+  changed since, the run cannot be rewound, and the question is whether to forget it,
+  which leaves the pages as they are. A run that is going in another browser right now
+  shows here for a moment too: look at the time and the person first. A run of an older
+  ITAM that was moved (see **Update from 0.11.5 or older**) says so: it may have
+  finished, and ITAM cannot tell whether its pages changed since;
 - **Configuration check**: what `ITAM.checkWorkflow` found. A refused workflow is
   not in use (no bar, no seals); information is unreachable states, transitions
   nobody can run, and automatic transitions from the same state with their order.
@@ -570,7 +617,7 @@ always, an empty one saying *none*:
 The data behind it is `ITAM.drReport()`. Without a workflow in use the page says
 so and shows the check and the seals left behind (below).
 
-**Removing a workflow.** The seals page outlives the workflow: every decision
+**Removing a workflow.** The seals outlive the workflow: every decision
 that was once sealed keeps its entry. A client without a workflow in use
 (`dr.workflow` removed on purpose, or refused) does not change a page that has
 an entry, whatever the change, because it cannot tell that case from another
@@ -610,8 +657,8 @@ is not; ITAM depends on neither. The text is `ITAM.drLifecycleText(workflow)`.
 - **To acknowledge**: pages in the state an `inform` action leads to (by default
   `accepted`) where you are in the role of that action (the page's own list,
   else the same key of `dr` in the configuration) and have not acknowledged this
-  version. **Acknowledge** records `acks[page][name] = { version, date }` in the
-  seals page; a new version has to be acknowledged again.
+  version. **Acknowledge** records `acks[name] = { version, date }` with the seal
+  of the page; a new version has to be acknowledged again.
 
 `identity.own()` is self-declared in SilverBullet 3.0.1: votes and
 acknowledgements are a record, not protection. The trustworthy record is the
@@ -659,6 +706,30 @@ nothing: the archive copy of the page under vote has its own versioned name, and
 the old name is taken by the next draft (toDraft, so the links follow the
 decision) or is free (rejected). No other transition moves a page.
 
+**A rename by a person** (*Page: Rename*, a prefix or folder rename, a move in
+the space tree) makes SilverBullet rewrite the links in the linking pages, sealed
+decisions among them. With a workflow in use ITAM listens to `file:renamed` and
+puts this right, with nothing to click:
+
+- for a page that no longer matches its seal, the old names are put back into the
+  links of a copy; if the copy is exactly the sealed text, the rename is the only
+  change, and the page is sealed again by the person who renamed. Votes already
+  cast on a decision under vote are carried over;
+- a sealed decision that is itself renamed takes its seal and its
+  acknowledgements along, unless the new name has a seal already (its record has
+  the same old and new hash when its text did not change);
+- each seal issued again is recorded with the seal and listed on the detection
+  page under *Seals issued again*; a notification names the pages sealed again,
+  those whose seal only moved with them, and the linking pages that stay changed.
+
+Everything else stays *changed since sealed*, for a person to look at and
+**Re-issue** on the detection page: a page that differed from its seal before the
+rename, one that already had a link to the new name, a link to the renamed page in
+another form (a Markdown link `[text](Page)`, `[[^Page]]`, `[[Page$anchor]]`, a
+link inside a data block), a link that SilverBullet writes in a short form or with
+other quotes in the frontmatter, a relative Markdown link of a decision moved to
+another folder, and every rename made outside SilverBullet (it announces none).
+
 Copy this onto the decisions index page (`dr.tagPage`), so that people and agents
 read it:
 
@@ -699,7 +770,7 @@ the configuration run `System: Reload`, then `Space: Reindex`.
 | `${ITAM.views.decisions { area = "…", statuses = { "…" }, relations = { "dependsOn", "related", "supersedes" } }}` | a decision index: the decisions as a graph; every option is optional; `area` keeps the decisions of that area, also those that list it among several |
 | `${ITAM.views.drDueForReview(180)}` | a decision index: active decisions not reviewed for that many days (default: `reviewDays`) |
 | `${ITAM.views.drProvisional()}` | a decision index: the provisional decisions, longest unchanged first |
-| `${ITAM.views.drChanged()}` | the detection page (with a workflow): changes to sealed pages, votes that no longer count, unknown statuses, orphaned seals, an unfinished run, the check of the configuration; buttons **Seal all**, **Remove**, **Rewind** |
+| `${ITAM.views.drChanged()}` | the detection page (with a workflow): changes to sealed pages, votes that no longer count, unknown statuses, orphaned seals, the seals issued again, an unfinished run, the check of the configuration; buttons **Re-issue**, **Seal all**, **Remove**, **Rewind** |
 | `${ITAM.views.drLifecycle()}` | the configured workflow as a Mermaid `stateDiagram-v2` (readable as source without a Mermaid library) |
 | `${ITAM.views.drMine()}` | what waits for you: the votes to cast and the versions to acknowledge; button **Acknowledge** |
 
@@ -961,7 +1032,7 @@ ITAM.defaults = {
 		-- Where the versions of decisions are archived (ITAM.newVersion), with or without a
 		-- trailing "/"; nil: the subfolder `Archive` of the decision's own folder
 		archive = nil,
-		-- The page that holds the seals, the acknowledgements and the journal
+		-- The seals page: the seals, the acknowledgements and the journals are pages below it
 		seals = "Library/Finestream/ITAM Seals",
 		-- The lifecycle: the `status` values of a decision in their order; the
 		-- first is what a new decision gets. An entry is a name, or a table
@@ -2025,7 +2096,7 @@ tag.define {
 -- list order and the first whose conditions hold fires, and so on. An
 -- automatic transition may not enter a state twice in a run. Every
 -- write goes through the `ctx.*` helpers, which record what was there
--- in a journal (kept in the seals page) first; a failing action
+-- in a journal (a page of the run below the seals page) first; a failing action
 -- replays the journal backwards. A page that changed since the run
 -- read it makes the run start once more on the new text.
 -----------------------------------------------------------------------
@@ -2296,9 +2367,8 @@ end
 local GONE_SECONDS = 20
 local gone = {}
 
-local function readText(name)
-	if name == nil then return nil end
-	if openPage() == name then return editor.getText() end
+-- the text the space has, also of the open page
+local function spaceText(name)
 	-- a page this library has just deleted is gone, even when the space still returns it for a moment
 	-- not space.pageExists: it lags behind a delete followed by a write
 	local ok, text = pcall(space.readPage, name)
@@ -2310,6 +2380,12 @@ local function readText(name)
 		gone[name] = nil
 	end
 	return text
+end
+
+local function readText(name)
+	if name == nil then return nil end
+	if openPage() == name then return editor.getText() end
+	return spaceText(name)
 end
 
 -----------------------------------------------------------------------
@@ -2358,37 +2434,20 @@ end
 -----------------------------------------------------------------------
 -- Seals
 --
--- The seals page holds one `yaml` block: `pages` (per page name:
--- sha256, version, sealed, by), `acks` (acknowledgements) and, while a
--- run is unfinished, the `journal`. It is a `yaml` block and not
--- `data`, so nothing is indexed and nothing runs.
------------------------------------------------------------------------
-
------------------------------------------------------------------------
--- readSeals()
+-- What ITAM remembers is spread over pages, so that two browsers that
+-- work on different decisions do not write the same page (a page write
+-- replaces the whole page, and SilverBullet has no lock):
 --
--- The content of the seals page as a table with `pages` and `acks`
+-- <dr.seals>/<hash>    one per decision, its record: `page` (the name),
+--                      `seal` (sha256, version, sealed, by), `acks`
+--                      (acknowledgements) and `reissued` (addReissued)
+-- <dr.seals>/Run <id>  the journal of one run, gone when the run ends
+-- <dr.seals>           the counter `nextId`
+--
+-- Each holds one `yaml` block, and not `data`, so nothing is indexed and
+-- nothing runs. Up to 0.11.5 everything was in the one page `dr.seals`;
+-- see migrateSeals.
 -----------------------------------------------------------------------
-local function readSeals()
-	local data = {}
-	local name = ITAM.config().dr.seals
-	local text = readText(name)
-	if text then
-		local block = string.match(text, "```yaml\n(.-)\n```")
-		if block then
-			local ok, parsed = pcall(yaml.parse, block)
-			if ok and type(parsed) == "table" then data = parsed end
-		end
-	end
-	-- entries a parsed table kept as null (a key set to nil once) are not seals
-	local pages = {}
-	for key, value in pairs(data.pages or {}) do
-		if type(value) == "table" then pages[key] = value end
-	end
-	data.pages = pages
-	data.acks = data.acks or {}
-	return data
-end
 
 -----------------------------------------------------------------------
 -- without(tbl, key)
@@ -2405,14 +2464,401 @@ local function without(tbl, key)
 end
 
 -----------------------------------------------------------------------
--- writeSeals(data)
+-- entriesOf(value), tablesOf(value)
 --
--- Writes the seals page
+-- A parsed list as a fresh Lua list, and the entries of a parsed map
+-- that are tables. An empty list is written as a YAML map and read back
+-- as an object, which has no length and no ipairs, and a key set to nil
+-- once may have stayed as null.
 -----------------------------------------------------------------------
-local function writeSeals(data)
-	local name = ITAM.config().dr.seals
-	space.writePage(name, "# ITAM seals\n\nWritten by ITAM; do not edit.\n\n```yaml\n"
-		.. yaml.stringify(data) .. "```\n")
+local function entriesOf(value)
+	local list = {}
+	if type(value) == "table" then
+		for _, entry in ipairs(value) do table.insert(list, entry) end
+	end
+	return list
+end
+
+local function tablesOf(value)
+	local out = {}
+	if type(value) == "table" then
+		for key, entry in pairs(value) do
+			if type(entry) == "table" then out[key] = entry end
+		end
+	end
+	return out
+end
+
+-----------------------------------------------------------------------
+-- sidesOf(text)
+--
+-- The versions a text with conflict markers holds, else the text alone.
+-- The sync of SilverBullet merges a page that two browsers changed, and
+-- where both changed the same lines it writes both, between "<<<<<<<",
+-- "|||||||" (what it was before; left out here), "=======" and ">>>>>>>".
+-- In a page of ITAM no other line starts like that.
+-----------------------------------------------------------------------
+local function sidesOf(text)
+	if not string.find("\n" .. text, "\n<<<<<<< ", 1, true) then return { text } end
+	local first, second, part = {}, {}, "both"
+	for _, line in ipairs(splitLines(text)) do
+		local mark = string.sub(line, 1, 7)
+		if mark == "<<<<<<<" then part = "first"
+		elseif mark == "|||||||" and part ~= "both" then part = "before"
+		elseif mark == "=======" and part ~= "both" then part = "second"
+		elseif mark == ">>>>>>>" then part = "both"
+		else
+			if part == "both" or part == "first" then table.insert(first, line) end
+			if part == "both" or part == "second" then table.insert(second, line) end
+		end
+	end
+	return { table.concat(first, "\n"), table.concat(second, "\n") }
+end
+
+-----------------------------------------------------------------------
+-- readBlocks(name)
+--
+-- The content of the `yaml` block of a page: a list of one table ({}
+-- without a page or a block), of two for a page with conflict markers
+-- (sidesOf), or nil when it cannot be read
+-----------------------------------------------------------------------
+local function readBlocks(name)
+	local text = spaceText(name)
+	if not text then return { {} } end
+	local blocks = {}
+	for _, side in ipairs(sidesOf(normalise(text))) do
+		local parsed = {}
+		if string.find(side, "```yaml", 1, true) then
+			local block = string.match(side, "```yaml\n(.-)\n```")
+			if not block then return nil end
+			local ok, result = pcall(yaml.parse, block)
+			if not ok then return nil end
+			if result ~= nil then parsed = result end
+			if type(parsed) ~= "table" then return nil end
+		end
+		table.insert(blocks, parsed)
+	end
+	return blocks
+end
+
+-----------------------------------------------------------------------
+-- writeBlock(name, note, data)
+--
+-- Writes a page with one `yaml` block. `pageDecoration.hide` keeps it
+-- out of the page picker and the completion of links.
+-----------------------------------------------------------------------
+local function writeBlock(name, note, data)
+	gone[name] = nil
+	space.writePage(name, "---\npageDecoration:\n  hide: true\n---\n# ITAM seals\n\nWritten by ITAM; do not edit. "
+		.. note .. "\n\n```yaml\n" .. yaml.stringify(data) .. "```\n")
+end
+
+-----------------------------------------------------------------------
+-- dropBlock(name, note, data)
+--
+-- Deletes a page that holds nothing any more. Where that fails the page
+-- is written with `data`, which has nothing in it either: a run that is
+-- done must not fail, nor be offered for a rewind, because of it.
+-----------------------------------------------------------------------
+local function dropBlock(name, note, data)
+	if not pcall(removePage, name) then writeBlock(name, note, data) end
+end
+
+-----------------------------------------------------------------------
+-- sealsFolder(), recordPage(name), runPage(id)
+--
+-- The folder below the seals page, the page of the record of a decision
+-- and the page of the journal of a run. The record page is named by a
+-- hash: SilverBullet finds a page by the end of its path, so a page
+-- .../Decision/Approved/X would compete with the decision itself.
+-----------------------------------------------------------------------
+local function sealsFolder()
+	return ITAM.config().dr.seals .. "/"
+end
+
+local function recordPage(name)
+	return sealsFolder() .. string.sub(crypto.sha256(name), 1, 32)
+end
+
+local function runPage(id)
+	return sealsFolder() .. "Run " .. id
+end
+
+-----------------------------------------------------------------------
+-- readRoot()
+--
+-- The page `dr.seals`: { nextId, pages, acks, reissued, journal }. All
+-- but `nextId` are there only until migrateSeals has moved them; `old`
+-- says that there is something to move, `broken` that the page cannot be
+-- read. Of a counter that two browsers raised at once (conflict markers)
+-- the higher one counts.
+-----------------------------------------------------------------------
+local function readRoot()
+	local blocks = readBlocks(ITAM.config().dr.seals)
+	local root = { broken = blocks == nil, pages = {}, acks = {}, reissued = {}, old = false }
+	for _, data in ipairs(blocks or {}) do
+		local nextId = tonumber(data.nextId)
+		if nextId and nextId > (root.nextId or 0) then root.nextId = nextId end
+		root.pages, root.acks, root.reissued = tablesOf(data.pages), tablesOf(data.acks), entriesOf(data.reissued)
+		local entries = type(data.journal) == "table" and entriesOf(data.journal.entries) or {}
+		if #entries > 0 then
+			-- the id of a run was the time it started
+			local at = tonumber(data.journal.run)
+			root.journal = { run = tostring(data.journal.run), moved = true, entries = entries,
+				at = at and os.date("%Y-%m-%dT%H:%M:%S", at) or nil }
+		end
+		if next(root.pages) ~= nil or next(root.acks) ~= nil or #root.reissued > 0 or root.journal then root.old = true end
+	end
+	-- two versions of the counter: the higher one; two versions of old seals are for a person
+	if blocks and #blocks > 1 and root.old then root.broken = true end
+	return root
+end
+
+local function writeRoot(nextId)
+	writeBlock(ITAM.config().dr.seals, "Each decision has a page of its own below this one.", { nextId = nextId })
+end
+
+-----------------------------------------------------------------------
+-- byTime(list)
+--
+-- A list of `reissued` records, oldest first; those of the same second
+-- stay in their order
+-----------------------------------------------------------------------
+local function byTime(list)
+	local keyed = {}
+	for i, entry in ipairs(list) do table.insert(keyed, { at = tostring(entry.at), i = i, entry = entry }) end
+	table.sort(keyed, function(a, b)
+		if a.at ~= b.at then return a.at < b.at end
+		return a.i < b.i
+	end)
+	local out = {}
+	for _, item in ipairs(keyed) do table.insert(out, item.entry) end
+	return out
+end
+
+-----------------------------------------------------------------------
+-- mergeInto(record, seal, acks, reissued)
+--
+-- Adds another version of a record: the newer seal counts, the
+-- acknowledgement of the higher version, every `reissued` record once
+-----------------------------------------------------------------------
+local function mergeInto(record, seal, acks, reissued)
+	if type(seal) == "table"
+		and (not record.seal or tostring(seal.sealed or "") > tostring(record.seal.sealed or "")) then
+		record.seal = seal
+	end
+	for who, ack in pairs(tablesOf(acks)) do
+		local known = record.acks[who]
+		if not known or (tonumber(ack.version) or 0) > (tonumber(known.version) or 0) then record.acks[who] = ack end
+	end
+	local list = {}
+	for _, entry in ipairs(entriesOf(reissued)) do
+		local known = false
+		for _, other in ipairs(record.reissued) do
+			local same = true
+			for _, key in ipairs({ "page", "at", "kind", "was", "now" }) do
+				if tostring(other[key]) ~= tostring(entry[key]) then same = false end
+			end
+			if same then known = true end
+		end
+		if not known then table.insert(list, entry) end
+	end
+	for _, entry in ipairs(record.reissued) do table.insert(list, entry) end
+	record.reissued = byTime(list)
+end
+
+-----------------------------------------------------------------------
+-- readRecord(name, root)
+--
+-- The record of a decision: { page, seal, acks, reissued }, `seal` nil
+-- when it is not sealed. Two versions left by a sync conflict are merged
+-- (mergeInto), and so is what the page `dr.seals` still holds about the
+-- decision from before migrateSeals. `broken` names the page that cannot
+-- be read, its own or `dr.seals` (which may hold a seal of it): such a
+-- record must not be written (writeRecord refuses).
+-- `root` is readRoot() for a caller that reads many.
+-----------------------------------------------------------------------
+local function readRecord(name, root)
+	root = root or readRoot()
+	local record = { page = name, acks = {}, reissued = {} }
+	local blocks = readBlocks(recordPage(name))
+	if root.broken then record.broken = ITAM.config().dr.seals end
+	if not blocks then record.broken = recordPage(name) end
+	for _, data in ipairs(blocks or {}) do
+		if data.page == name then mergeInto(record, data.seal, data.acks, data.reissued) end
+	end
+	if root.old then
+		local reissued = {}
+		for _, entry in ipairs(root.reissued) do
+			if entry.page == name then table.insert(reissued, entry) end
+		end
+		mergeInto(record, root.pages[name], root.acks[name], reissued)
+	end
+	return record
+end
+
+-----------------------------------------------------------------------
+-- writeRecord(record)
+--
+-- Writes the page of a record, or deletes it when nothing is left in it.
+-- One that could not be read is an error: writing would lose its seal.
+-----------------------------------------------------------------------
+local function writeRecord(record)
+	if record.broken then
+		error("the page " .. record.broken .. " (the seal of " .. record.page .. ") cannot be read; repair its yaml block first")
+	end
+	local data = { page = record.page, seal = record.seal }
+	if next(record.acks) ~= nil then data.acks = record.acks end
+	if #record.reissued > 0 then data.reissued = record.reissued end
+	local name = recordPage(record.page)
+	if data.seal == nil and data.acks == nil and data.reissued == nil then
+		dropBlock(name, "The seal of one decision.", data)
+	else
+		writeBlock(name, "The seal of one decision.", data)
+	end
+end
+
+-----------------------------------------------------------------------
+-- readRun(id)
+--
+-- The journal of a run, { run, at, by, moved, entries }, nil when there
+-- is none. A page whose name does not fit its content (the copy a sync
+-- conflict may make) is none. `moved`: it comes from the old page.
+-----------------------------------------------------------------------
+local function readRun(id)
+	local data = (readBlocks(runPage(id)) or { {} })[1]
+	local entries = entriesOf(data.entries)
+	if #entries == 0 or tostring(data.run) ~= tostring(id) then return nil end
+	return { run = tostring(id), at = data.at, by = data.by, moved = data.moved, entries = entries }
+end
+
+-----------------------------------------------------------------------
+-- withMoved(journal)
+--
+-- The journal of the old page behind the part of it that was moved
+-- before: a client with an older ITAM may be in the middle of its run
+-- when another moves the page, and goes on with an empty journal
+-----------------------------------------------------------------------
+local function withMoved(journal)
+	local moved = readRun(journal.run)
+	if not moved then return journal end
+	local seen = {}
+	for _, entry in ipairs(moved.entries) do seen[yaml.stringify(entry)] = true end
+	for _, entry in ipairs(journal.entries) do
+		if not seen[yaml.stringify(entry)] then table.insert(moved.entries, entry) end
+	end
+	return moved
+end
+
+-----------------------------------------------------------------------
+-- migrateSeals()
+--
+-- Moves what the page `dr.seals` held up to 0.11.5 to the pages of the
+-- decisions and of the run. Called before every write, so a space
+-- migrates with its first change; until then readRecord counts the old
+-- content in, and a client that only reads writes nothing.
+--
+-- It may stop anywhere and be started again: the old content goes last,
+-- and what is on a decision's page already is merged, not replaced. For
+-- two browsers that do it at once the old page is synchronized first and
+-- looked at again before every write; what is left is a browser that was
+-- offline meanwhile: its old page may bring back a seal that was removed
+-- since, which the detection page then shows. A client with an older ITAM
+-- that writes the old page again only makes this run again.
+--
+-- Returns: the number of decisions moved. A page that cannot be read is
+-- an error: writing it would lose the seals in it.
+-----------------------------------------------------------------------
+local function migrateSeals()
+	local page = ITAM.config().dr.seals
+	local root = readRoot()
+	local count = 0
+	if root.old and sync and sync.performFileSync then pcall(sync.performFileSync, page .. ".md") end
+	for _ = 1, 3 do
+		local before = spaceText(page)
+		root = readRoot()
+		if root.broken then error("the page " .. page .. " cannot be read; repair its yaml block first") end
+		if not root.old then return count end
+		-- false when another client wrote the old page meanwhile: then once more
+		local function same() return spaceText(page) == before end
+		local names = {}
+		for name in pairs(root.pages) do names[name] = true end
+		for name in pairs(root.acks) do names[name] = true end
+		for _, entry in ipairs(root.reissued) do
+			if type(entry.page) == "string" then names[entry.page] = true end
+		end
+		count = 0
+		local current = true
+		for _, name in ipairs(sortedKeys(names)) do
+			current = current and same()
+			if current then
+				writeRecord(readRecord(name, root))
+				count = count + 1
+			end
+		end
+		if current and root.journal and same() then
+			writeBlock(runPage(root.journal.run), "The journal of a run.", withMoved(root.journal))
+		end
+		if current and same() then
+			writeRoot(root.nextId)
+			return count
+		end
+	end
+	error("the page " .. page .. " keeps changing; try again")
+end
+ITAM.migrateSeals = migrateSeals
+
+-----------------------------------------------------------------------
+-- changeRecord(name, change)
+--
+-- The read-modify-write of the record of one decision
+-----------------------------------------------------------------------
+local function changeRecord(name, change)
+	migrateSeals()
+	local record = readRecord(name)
+	change(record)
+	writeRecord(record)
+end
+
+-----------------------------------------------------------------------
+-- readSeals()
+--
+-- Everything in one table, for the detection page: { pages (the seals by
+-- page name), acks (by page name), reissued (oldest first), nextId,
+-- unreadable (the pages of ITAM that cannot be read) }.
+-- It reads every record page: for one decision use readRecord. A page
+-- whose name does not fit its content (a copy made by a sync conflict)
+-- is left out.
+-----------------------------------------------------------------------
+local function readSeals()
+	local root = readRoot()
+	local names, folder, unreadable = {}, sealsFolder(), {}
+	if root.broken then table.insert(unreadable, ITAM.config().dr.seals) end
+	for name in pairs(root.pages) do names[name] = true end
+	for name in pairs(root.acks) do names[name] = true end
+	for _, entry in ipairs(root.reissued) do
+		if type(entry.page) == "string" then names[entry.page] = true end
+	end
+	for _, page in ipairs(space.listPages()) do
+		if string.sub(page.name, 1, #folder) == folder then
+			local blocks = readBlocks(page.name)
+			for _, data in ipairs(blocks or {}) do
+				if type(data.page) == "string" and recordPage(data.page) == page.name then names[data.page] = true end
+			end
+			local short = string.sub(page.name, #folder + 1)
+			local ours = #short == 32 and string.match(short, "^%x+$") or string.match(short, "^Run [%w%-]+$")
+			if not blocks and ours then table.insert(unreadable, page.name) end
+		end
+	end
+	local out = { pages = {}, acks = {}, reissued = {}, nextId = root.nextId, unreadable = unreadable }
+	for _, name in ipairs(sortedKeys(names)) do
+		local record = readRecord(name, root)
+		if record.seal then out.pages[name] = record.seal end
+		if next(record.acks) ~= nil then out.acks[name] = record.acks end
+		for _, entry in ipairs(record.reissued) do table.insert(out.reissued, entry) end
+	end
+	out.reissued = byTime(out.reissued)
+	return out
 end
 
 -----------------------------------------------------------------------
@@ -2427,10 +2873,15 @@ end
 -----------------------------------------------------------------------
 -- ITAM.sealOf(name)
 --
--- The seal entry of a page, nil when it is not sealed
+-- The seal entry of a page, nil when it is not sealed. A record that
+-- cannot be read gives an entry no text fits: the page counts as changed
+-- and not as free to change.
 -----------------------------------------------------------------------
 function ITAM.sealOf(name)
-	return readSeals().pages[name]
+	if name == nil then return nil end
+	local record = readRecord(name)
+	if record.broken and (record.broken == recordPage(name) or not record.seal) then return { sha256 = "unreadable" } end
+	return record.seal
 end
 
 -----------------------------------------------------------------------
@@ -2448,90 +2899,80 @@ function ITAM.sealState(name)
 end
 
 -----------------------------------------------------------------------
--- entriesOf(journal)
+-- journaled(run, entry)
 --
--- The entries of a journal as a fresh Lua list. An empty `entries = {}`
--- is written as a YAML map and read back as an object, which has no
--- length and no ipairs, and what was parsed from a list may not be a
--- Lua table either; so the journal never stores an empty list and is
--- always read through here.
+-- Adds to the journal of a run what the next write is about to
+-- overwrite. The journal is written before that write, so a run that
+-- dies in between can be rewound. Only its own run writes it.
 -----------------------------------------------------------------------
-local function entriesOf(journal)
-	local list = {}
-	if type(journal) == "table" and type(journal.entries) == "table" then
-		for _, entry in ipairs(journal.entries) do table.insert(list, entry) end
+local function journaled(run, entry)
+	if not run.journal then
+		run.journal = { run = run.id, at = os.date("%Y-%m-%dT%H:%M:%S"), by = run.me and run.me.name, entries = {} }
 	end
-	return list
+	table.insert(run.journal.entries, entry)
+	writeBlock(runPage(run.id), "The journal of a run.", run.journal)
 end
 
 -----------------------------------------------------------------------
--- addEntry(journal, entry)
+-- addReissued(record, entry)
 --
--- Appends an entry to a journal (a table read from the seals page)
+-- Appends { page, at, by, kind, was, now, renames } to `reissued`:
+-- `kind` is "rename" (the library, after a rename) or "manual" (a
+-- person, ITAM.drReissue), `was` and `now` the old and the new sha256,
+-- `renames` the { from, to } page names that explain a "rename". The
+-- list is no journal: it is kept for good, and no run clears or rewinds
+-- it.
 -----------------------------------------------------------------------
-local function addEntry(journal, entry)
-	local list = entriesOf(journal)
-	table.insert(list, entry)
-	journal.entries = list
+local function addReissued(record, entry)
+	table.insert(record.reissued, entry)
 end
 
 -----------------------------------------------------------------------
--- journaled(run, describe, change)
---
--- The read-modify-write of the seals page that every journaled change
--- is: reads it, opens the journal of the run when there is none, adds
--- the entry `describe(data)` returns (what the change is about to
--- overwrite), applies `change(data)` if given, and writes it, all in
--- one write.
------------------------------------------------------------------------
-local function journaled(run, describe, change)
-	local data = readSeals()
-	data.journal = data.journal or { run = run.id }
-	addEntry(data.journal, describe(data))
-	if change then change(data) end
-	writeSeals(data)
-end
-
------------------------------------------------------------------------
--- setSeal(run, name, entry)
+-- setSeal(run, name, entry, again)
 --
 -- Sets (or, with nil, removes) the seal of a page; when a run is going
--- the previous entry is journaled with it, in the same write
+-- the previous one is journaled first. `again` (optional) goes into
+-- `reissued`, in the same write.
 -----------------------------------------------------------------------
-local function setSeal(run, name, entry)
-	local function apply(data)
-		if entry == nil then data.pages = without(data.pages, name) else data.pages[name] = entry end
-	end
+local function setSeal(run, name, entry, again)
 	if run then
-		journaled(run, function(data)
-			return { kind = "seal", name = name, existed = data.pages[name] ~= nil, old = data.pages[name] }
-		end, apply)
-		return
+		local record = readRecord(name)
+		if record.broken then writeRecord(record) end -- the error, before anything is journaled
+		local old = record.seal
+		journaled(run, { kind = "seal", name = name, existed = old ~= nil, old = old })
 	end
-	local data = readSeals()
-	apply(data)
-	writeSeals(data)
+	changeRecord(name, function(record)
+		record.seal = entry
+		if again then addReissued(record, again) end
+	end)
 end
 
 -----------------------------------------------------------------------
--- doSeal(run, name, me)
+-- doSeal(run, name, me, again)
 --
 -- Seals a page: the hash of its text with its version, the time and
--- the person; the entry is read back, a mismatch is an error
+-- the person; the entry is read back, a mismatch is an error.
+--
+-- `again` = { text, kind, was, renames } issues a seal again: only over
+-- `text` (a page that holds another one by now is an error, and nothing
+-- is written), with a record in `reissued` (addReissued).
 -----------------------------------------------------------------------
-local function doSeal(run, name, me)
+local function doSeal(run, name, me, again)
 	local text = readText(name)
 	if not text then error("cannot seal " .. name .. ": the page does not exist") end
+	if again and sha(text) ~= sha(again.text) then error("cannot seal " .. name .. ": the page changed meanwhile") end
 	local fm = parseFrontmatter(text)
 	local by = nil
 	if me then by = me.name end
-	setSeal(run, name, {
-		sha256 = sha(text), version = versionOf(fm),
-		sealed = os.date("%Y-%m-%dT%H:%M:%S"), by = by,
-	})
+	local at = os.date("%Y-%m-%dT%H:%M:%S")
+	local record = nil
+	if again then
+		record = { page = name, at = at, by = by, kind = again.kind, was = again.was, now = sha(text), renames = again.renames }
+	end
+	setSeal(run, name, { sha256 = sha(text), version = versionOf(fm), sealed = at, by = by }, record)
 	local entry = ITAM.sealOf(name)
-	local again = readText(name)
-	if not entry or not again or entry.sha256 ~= sha(again) then
+	local back = readText(name)
+	if not entry or not back or entry.sha256 ~= sha(back) then
 		error("the seal of " .. name .. " does not match what was read back")
 	end
 end
@@ -2546,50 +2987,111 @@ function ITAM.seal(name)
 end
 
 -----------------------------------------------------------------------
--- ITAM.unfinishedJournal()
+-- ITAM.unfinishedJournals(), ITAM.unfinishedJournal()
 --
--- The journal of a run that did not finish, nil when there is none
+-- The journals of the runs that did not finish, oldest first (a run that
+-- is going right now, here or in another browser, is among them), and
+-- the first of them, nil when there is none
 -----------------------------------------------------------------------
+function ITAM.unfinishedJournals()
+	local list, prefix = {}, runPage("")
+	local old = readRoot().journal
+	if old then table.insert(list, withMoved(old)) end
+	for _, page in ipairs(space.listPages()) do
+		if string.sub(page.name, 1, #prefix) == prefix then
+			local journal = readRun(string.sub(page.name, #prefix + 1))
+			if journal and not (old and old.run == journal.run) then table.insert(list, journal) end
+		end
+	end
+	table.sort(list, function(a, b) return a.run < b.run end)
+	return list
+end
+
 function ITAM.unfinishedJournal()
-	local journal = readSeals().journal
-	if journal and #entriesOf(journal) > 0 then return journal end
-	return nil
+	return ITAM.unfinishedJournals()[1]
 end
 
 -----------------------------------------------------------------------
--- ITAM.rewind()
+-- ITAM.rewindBlockers(id)
 --
--- Replays the journal backwards: every page gets back the text it had
--- (or is deleted when it did not exist), every seal its old entry.
--- Clears the journal.
---
--- Returns: the number of entries replayed
+-- The pages that hold neither what the run wrote nor what they held
+-- before it: somebody changed them since, and a rewind would lose that.
+-- The journal of an older ITAM does not say what the run wrote (`new`);
+-- its pages are never listed.
 -----------------------------------------------------------------------
-function ITAM.rewind()
-	local journal = readSeals().journal
-	if not journal then return 0 end
-	local entries = entriesOf(journal)
-	local seals = {}
+function ITAM.rewindBlockers(id)
+	local journal = readRun(id)
+	local known, unsure = {}, {}
+	for _, entry in ipairs(journal and journal.entries or {}) do
+		if entry.kind == "page" then
+			known[entry.name] = known[entry.name] or {}
+			known[entry.name][entry.existed and sha(entry.old) or "deleted"] = true
+			if entry.new then known[entry.name][entry.new] = true else unsure[entry.name] = true end
+		end
+	end
+	local list = {}
+	for _, name in ipairs(sortedKeys(known)) do
+		local text = readText(name)
+		if not unsure[name] and not known[name][text and sha(text) or "deleted"] then table.insert(list, name) end
+	end
+	return list
+end
+
+-----------------------------------------------------------------------
+-- ITAM.forgetRun(id)
+--
+-- Drops the journal of a run and leaves the pages as they are: for a run
+-- that cannot be rewound any more
+-----------------------------------------------------------------------
+function ITAM.forgetRun(id)
+	migrateSeals()
+	dropBlock(runPage(id), "The journal of a run.", { run = id })
+end
+
+-----------------------------------------------------------------------
+-- ITAM.rewind(id, force)
+--
+-- Replays the journal of a run backwards: every page gets back the text
+-- it had (or is deleted when it did not exist), every seal its old
+-- entry; then the journal goes. Nothing is done when a page changed
+-- since (ITAM.rewindBlockers), unless with `force`: what a failing run
+-- does with its own journal. Without `id` all unfinished runs, the newest
+-- first. The counter goes back only if nobody has taken a number since.
+--
+-- Returns: the number of entries replayed, and why nothing was
+-----------------------------------------------------------------------
+function ITAM.rewind(id, force)
+	migrateSeals()
+	if id == nil then
+		local journals, count = ITAM.unfinishedJournals(), 0
+		for i = #journals, 1, -1 do
+			local replayed = ITAM.rewind(journals[i].run, force)
+			count = count + replayed
+		end
+		return count
+	end
+	local journal = readRun(id)
+	if not journal then return 0, "there is no such run" end
+	local blockers = force and {} or ITAM.rewindBlockers(id)
+	if #blockers > 0 then return 0, "changed since: " .. table.concat(blockers, ", ") end
+	local entries = journal.entries
 	for i = #entries, 1, -1 do
 		local entry = entries[i]
 		if entry.kind == "page" then
 			if entry.existed then writeText(entry.name, entry.old) else pcall(removePage, entry.name) end
-		else
-			table.insert(seals, entry)
 		end
 	end
-	local data = readSeals()
-	for _, entry in ipairs(seals) do
+	for i = #entries, 1, -1 do
+		local entry = entries[i]
 		if entry.kind == "nextId" then
-			if entry.existed then data.nextId = entry.old else data.nextId = nil end
-		elseif entry.existed then
-			data.pages[entry.name] = entry.old
-		else
-			data.pages = without(data.pages, entry.name)
+			if entry.new == nil or readRoot().nextId == tonumber(entry.new) then
+				writeRoot(entry.existed and entry.old or nil)
+			end
+		elseif entry.kind == "seal" then
+			changeRecord(entry.name, function(record) record.seal = entry.existed and entry.old or nil end)
 		end
 	end
-	data = without(data, "journal")
-	writeSeals(data)
+	dropBlock(runPage(id), "The journal of a run.", { run = id })
 	return #entries
 end
 
@@ -3577,7 +4079,6 @@ end
 function ITAM.actions.relink(ctx)
 	if not ctx.moved then return end
 	local from, to = ctx.moved.from, ctx.moved.to
-	local seals = readSeals().pages
 	for _, page in ipairs(ITAM.pages("dr")) do
 		local changes = {}
 		for _, field in ipairs({ "dependsOn", "related", "supersedes" }) do
@@ -3597,7 +4098,7 @@ function ITAM.actions.relink(ctx)
 			if not before then error("cannot change " .. page.name .. ": the page does not exist") end
 			ctx.write(page.name, carryVotes(before, ITAM.setFrontmatter(before, changes)))
 			if page.name == ctx.page then ctx.refresh() end
-			if seals[page.name] then ctx.seal(page.name) end
+			if ITAM.sealOf(page.name) then ctx.seal(page.name) end
 		end
 	end
 end
@@ -3793,22 +4294,300 @@ end
 function ITAM.actions.relinkDraft(ctx)
 	if not ctx.moved then return end
 	local from, to = ctx.moved.from, ctx.moved.to
-	local seals = readSeals().pages
-	local sealsPage = ITAM.config().dr.seals
+	local sealsPage, folder = ITAM.config().dr.seals, sealsFolder()
 	for _, page in ipairs(space.listPages()) do
 		local name = page.name
-		if name ~= from and name ~= sealsPage then
+		if name ~= from and name ~= sealsPage and string.sub(name, 1, #folder) ~= folder then
 			local text = readText(name)
 			if text and string.find(text, from, 1, true) then
 				local changed, hit = ITAM.relinkText(text, from, to)
 				if hit then
 					ctx.write(name, carryVotes(text, changed))
 					if name == ctx.page then ctx.refresh() end
-					if seals[name] and name ~= ctx.page then ctx.seal(name) end
+					if name ~= ctx.page and ITAM.sealOf(name) then ctx.seal(name) end
 				end
 			end
 		end
 	end
+end
+
+-----------------------------------------------------------------------
+-- Seals issued again
+--
+-- A rename made by a person rewrites the links in the linking pages, so
+-- the text of a sealed decision changes with nothing about the decision
+-- changed. ITAM.renamed (the listener of file:renamed, defined in
+-- bar.lua) seals such a page again when it can prove that the rename is
+-- the only change; ITAM.drReissue is for a person and any other change.
+-- Both leave a record in `reissued` of the record of the page.
+-----------------------------------------------------------------------
+
+-----------------------------------------------------------------------
+-- exclusively(work, patient)
+--
+-- Runs `work` as a run does: ITAM.running is set, so that no transition
+-- starts meanwhile and the first-change handler does nothing. While
+-- another run is going nothing happens; with `patient` it is waited for,
+-- ten seconds at most. The flag is tested and set with no call in
+-- between: a call may let other code go on. Afterwards the bar draws
+-- itself again and looks at the open page (ITAM.bar.resume).
+--
+-- Returns: what pcall(work) returns, or false and the reason
+-----------------------------------------------------------------------
+local function exclusively(work, patient)
+	local tries = patient and 40 or 0
+	while ITAM.running do
+		local waited = tries > 0 and pcall(function()
+			js.window.eval("new Promise(function (r) { setTimeout(r, 250); })")
+		end)
+		if not waited then return false, "another run is going" end
+		tries = tries - 1
+	end
+	ITAM.running = true
+	local ok, result = pcall(work)
+	ITAM.running = false
+	pcall(event.dispatch, "itam:refresh", {})
+	if ITAM.bar and ITAM.bar.resume then pcall(ITAM.bar.resume) end
+	return ok, result
+end
+
+-----------------------------------------------------------------------
+-- pagePairs(files)
+--
+-- The data of file:renamed, a list of { from, to } file paths, as the
+-- list of { from, to } page names; other documents are left out
+-----------------------------------------------------------------------
+local function pagePairs(files)
+	local pairsOfPages = {}
+	for _, file in ipairs(files or {}) do
+		local from = string.match(tostring(file.from), "^(.+)%.md$")
+		local to = string.match(tostring(file.to), "^(.+)%.md$")
+		if from and to then table.insert(pairsOfPages, { from = from, to = to }) end
+	end
+	return pairsOfPages
+end
+
+-----------------------------------------------------------------------
+-- diskText(name)
+--
+-- The text of a page as the space has it, also for the open page: a
+-- rename writes the linking pages in the space, and SilverBullet does
+-- not reload the open one, so the editor still holds the text from
+-- before.
+-----------------------------------------------------------------------
+local function diskText(name)
+	if openPage() ~= name then return readText(name) end
+	local ok, text = pcall(space.readPage, name)
+	if ok and type(text) == "string" then return text end
+	return nil
+end
+
+-----------------------------------------------------------------------
+-- undoRenames(text, renames)
+--
+-- Puts the old names of a batch of renames back into the links of a text
+--
+-- Returns: the text, and the list of the renames it holds a link of
+-----------------------------------------------------------------------
+local function undoRenames(text, renames)
+	local copy, used = text, {}
+	for _, pair in ipairs(renames) do
+		local changed, hit = ITAM.relinkText(copy, pair.to, pair.from)
+		if hit then
+			copy = changed
+			table.insert(used, { from = pair.from, to = pair.to })
+		end
+	end
+	return copy, used
+end
+
+-----------------------------------------------------------------------
+-- moveSeals(renames, me)
+--
+-- The sealed pages that were themselves renamed: the seal, the
+-- acknowledgements and the `reissued` records of the old name go to the
+-- new one, unless the new name has a seal (then nothing moves). A page
+-- whose text did not change gets its own record of that here, in the
+-- same write.
+--
+-- Returns: the renames that moved an entry, by new name, and the list of
+-- the pages that got their record
+-----------------------------------------------------------------------
+local function moveSeals(renames, me)
+	local moved, intact = {}, {}
+	for _, pair in ipairs(renames) do
+		local old = readRecord(pair.from)
+		if old.seal and not old.broken and not ITAM.sealOf(pair.to) then
+			local text = diskText(pair.to)
+			local same = text ~= nil and sha(text) == old.seal.sha256
+			-- the new record first: a failure in between leaves a seal too many, never one too few
+			changeRecord(pair.to, function(record)
+				record.seal = old.seal
+				-- what is left of an earlier page of the new name does not count for this one
+				record.acks = old.acks
+				for _, entry in ipairs(old.reissued) do table.insert(record.reissued, entry) end
+				record.reissued = byTime(record.reissued)
+				if same then
+					addReissued(record, { page = pair.to, at = os.date("%Y-%m-%dT%H:%M:%S"), by = me and me.name, kind = "rename",
+						was = old.seal.sha256, now = old.seal.sha256, renames = { { from = pair.from, to = pair.to } } })
+				end
+			end)
+			changeRecord(pair.from, function(record) record.seal, record.acks, record.reissued = nil, {}, {} end)
+			moved[pair.to] = pair
+			if same then table.insert(intact, pair.to) end
+		end
+	end
+	return moved, intact
+end
+
+-----------------------------------------------------------------------
+-- mentions(text, name)
+--
+-- Whether a text links a page in a form relinkText does not rewrite, for
+-- the notification only: a Markdown link, [[^page]], [[page$anchor]], a
+-- link in a data block, or a link by the last part of the name
+-----------------------------------------------------------------------
+local function mentions(text, name)
+	for _, form in ipairs({ { name, "[%[%^%(/]" }, { shortOf(name), "[%[%^%(]" } }) do
+		local encoded = string.gsub(form[1], " ", "%%20")
+		for _, needle in ipairs({ form[1], encoded }) do
+			local from = 1
+			while true do
+				local first, last = string.find(text, needle, from, true)
+				if not first then break end
+				if first > 1 and string.match(string.sub(text, first - 1, first - 1), form[2])
+					and string.match(string.sub(text, last + 1, last + 1), "[%]|#@%$%)%.]") then
+					return true
+				end
+				from = last + 1
+			end
+		end
+	end
+	return false
+end
+
+-----------------------------------------------------------------------
+-- sealRenamed(name, entry, renames, moved, me)
+--
+-- One page with a seal entry after a batch of renames. When its text does
+-- not match the seal, the old names are put back into a copy; only a copy
+-- that has the hash of the seal proves that the renames are the only
+-- change. Then the votes cast on the copy are carried over (carryVotes),
+-- the page is written, and after that sealed, with a record. A page that
+-- is open in the editor and still shows the sealed text takes over the
+-- new one first (editor.reloadPage, which is no change made by a person);
+-- one with a change of its own that is not saved yet is not proven.
+--
+-- Returns: "sealed" (issued again), "left" (does not match, and the
+-- renames concern it) or nil (nothing to do with the renames)
+-----------------------------------------------------------------------
+local function sealRenamed(name, entry, renames, moved, me)
+	local text = diskText(name)
+	if not text or sha(text) == entry.sha256 then return nil end
+	local copy, used = undoRenames(text, renames)
+	local isOpen = openPage() == name
+	local shown = isOpen and sha(editor.getText())
+	if sha(copy) ~= entry.sha256 or (isOpen and shown ~= entry.sha256 and shown ~= sha(text)) then
+		if moved or #used > 0 then return "left" end
+		for _, pair in ipairs(renames) do
+			if mentions(text, pair.to) then return "left" end
+		end
+		return nil
+	end
+	if moved then
+		local known = false
+		for _, pair in ipairs(used) do
+			if pair.from == moved.from then known = true end
+		end
+		if not known then table.insert(used, { from = moved.from, to = moved.to }) end
+	end
+	local after = carryVotes(copy, text)
+	if after ~= text then space.writePage(name, after) end
+	if isOpen then editor.reloadPage() end
+	doSeal(nil, name, me, { text = after, kind = "rename", was = entry.sha256, renames = used })
+	return "sealed"
+end
+
+-----------------------------------------------------------------------
+-- ITAM.renamed(files, opts)
+--
+-- After a rename made in SilverBullet (`files`: the data of file:renamed)
+-- moves the seals of renamed pages (moveSeals) and seals every page again
+-- whose only change is the rewritten link (sealRenamed). Without a
+-- workflow in use it does nothing. opts.me overrides identity.own().
+-- It never raises an error: a page that fails stays *changed*. One
+-- notification names the pages sealed again, those whose seal only moved
+-- with them, and those left changed.
+--
+-- Returns: { sealed, moved, left }, lists of page names, and the error if the
+-- work as a whole failed
+-----------------------------------------------------------------------
+function ITAM.renamed(files, opts)
+	local result = { sealed = {}, moved = {}, left = {} }
+	if not active then return result end
+	local ok, err = pcall(function()
+		local renames = pagePairs(files)
+		if #renames == 0 or next(readSeals().pages) == nil then return end
+		local me = opts and opts.me or identity.own()
+		local worked, why = exclusively(function()
+			local moved, intact = moveSeals(renames, me)
+			result.moved = intact
+			local pages = readSeals().pages
+			for _, name in ipairs(sortedKeys(pages)) do
+				local done, outcome = pcall(sealRenamed, name, pages[name], renames, moved[name], me)
+				if not done then
+					print("ITAM: " .. name .. " was not sealed again: " .. tostring(outcome))
+					outcome = "left"
+				end
+				if outcome then table.insert(result[outcome], name) end
+			end
+		end, true)
+		if not worked then error(why) end
+	end)
+	local message = {}
+	if #result.sealed > 0 then table.insert(message, "sealed again after the rename: " .. table.concat(result.sealed, ", ")) end
+	if #result.moved > 0 then table.insert(message, "the seal moved with the page: " .. table.concat(result.moved, ", ")) end
+	if #result.left > 0 then table.insert(message, "changed since sealed: " .. table.concat(result.left, ", ")) end
+	if not ok then
+		table.insert(message, "the seals were not all looked at after the rename (" .. tostring(err)
+			.. "); the detection page lists what changed")
+	end
+	if #message > 0 then
+		pcall(editor.flashNotification, "ITAM: " .. table.concat(message, "; "),
+			(#result.left > 0 or not ok) and "error" or "info")
+	end
+	if not ok then return result, tostring(err) end
+	return result
+end
+
+-----------------------------------------------------------------------
+-- ITAM.drReissue(name, opts)
+--
+-- Issues the seal of one page again, over its text as it is now: for a
+-- person who has looked at the change. The votes are not carried over:
+-- nobody proved what changed. Adds a record of the kind "manual".
+-- opts.me overrides identity.own(). It does not ask
+-- (ITAM.drReissueAsking does).
+--
+-- Returns: true, or false and the reason
+-----------------------------------------------------------------------
+function ITAM.drReissue(name, opts)
+	if not active then return false, "no workflow is in use" end
+	local me = opts and opts.me or identity.own()
+	-- the checks are made inside, so that what they saw is what is sealed
+	local ok, refused = exclusively(function()
+		local text = readText(name)
+		if not text then return "the page " .. tostring(name) .. " does not exist" end
+		local entry = ITAM.sealOf(name)
+		if not entry then return name .. " has no seal" end
+		local state = parseFrontmatter(text).status
+		if not stateOf(state).sealed then return name .. " is in state " .. tostring(state) .. ", which is not sealed" end
+		if sha(text) == entry.sha256 then return name .. " matches its seal" end
+		doSeal(nil, name, me, { text = text, kind = "manual", was = entry.sha256 })
+		return nil
+	end)
+	if not ok or refused then return false, tostring(refused) end
+	return true
 end
 
 -----------------------------------------------------------------------
@@ -3822,8 +4601,8 @@ local CHANGED = "ITAM: the page changed while the run started"
 --
 -- Called before every write of a run. The first one re-reads the page
 -- the run started from and compares it with the hash it started from:
--- a page that changed since stops the attempt (CHANGED). It then opens
--- the journal in the seals page, before anything is written.
+-- a page that changed since stops the attempt (CHANGED). Seals of an
+-- older ITAM are moved first (migrateSeals).
 -----------------------------------------------------------------------
 local function beforeWrite(run)
 	if run.wrote then return end
@@ -3831,22 +4610,21 @@ local function beforeWrite(run)
 		run.hooked = true
 		run.opts.beforeFirstWrite()
 	end
+	migrateSeals()
 	local now = readText(run.page0)
 	if now == nil or sha(now) ~= run.startHash then error(CHANGED) end
 	run.wrote = true
-	local data = readSeals()
-	data.journal = { run = run.id }
-	writeSeals(data)
 end
 
 -----------------------------------------------------------------------
--- journalPage(run, name)
+-- journalPage(run, name, text)
 --
 -- Records what a page holds now (its text, or that it does not exist)
+-- and the hash of what the run is about to write (nil: it deletes it)
 -----------------------------------------------------------------------
-local function journalPage(run, name)
+local function journalPage(run, name, text)
 	local old = readText(name)
-	journaled(run, function() return { kind = "page", name = name, existed = old ~= nil, old = old } end)
+	journaled(run, { kind = "page", name = name, existed = old ~= nil, old = old, new = text and sha(text) or "deleted" })
 end
 
 -----------------------------------------------------------------------
@@ -3871,7 +4649,7 @@ local function makeCtx(run, transition)
 	end
 	function ctx.write(name, text)
 		beforeWrite(run)
-		journalPage(run, name)
+		journalPage(run, name, text)
 		writeText(name, text)
 	end
 	function ctx.delete(name)
@@ -3880,25 +4658,25 @@ local function makeCtx(run, transition)
 		-- the editor must not hold the page when it goes: its autosave would write it back
 		if openPage() == name and ITAM.leave then pcall(ITAM.leave, name, ctx.leaveTo) end
 		removePage(name)
-		if readSeals().pages[name] then setSeal(run, name, nil) end
+		if ITAM.sealOf(name) then setSeal(run, name, nil) end
 	end
 	function ctx.seal(name)
 		beforeWrite(run)
 		doSeal(run, name, ctx.me)
 	end
-	-- the next id: counted in the seals page (journaled), because the index lags behind a run
+	-- the next id: counted in the page `dr.seals` (journaled), because the index lags behind a run
 	function ctx.nextId()
 		beforeWrite(run)
 		local id = ITAM.drNextId()
-		journaled(run, function(data)
-			if tonumber(data.nextId) and tonumber(data.nextId) > id then id = tonumber(data.nextId) end
-			return { kind = "nextId", existed = data.nextId ~= nil, old = data.nextId }
-		end, function(data) data.nextId = id + 1 end)
+		local counted = readRoot().nextId
+		if counted and counted > id then id = counted end
+		journaled(run, { kind = "nextId", existed = counted ~= nil, old = counted, new = id + 1 })
+		writeRoot(id + 1)
 		return id
 	end
 	function ctx.unseal(name)
 		beforeWrite(run)
-		if readSeals().pages[name] then setSeal(run, name, nil) end
+		if ITAM.sealOf(name) then setSeal(run, name, nil) end
 	end
 	function ctx.setFrontmatter(name, changes, removed)
 		local text = readText(name)
@@ -4015,15 +4793,11 @@ local function attempt(run, transition)
 		end
 	end)
 	if ran then
-		if run.wrote then
-			local data = readSeals()
-			data = without(data, "journal")
-			writeSeals(data)
-		end
+		if run.journal then dropBlock(runPage(run.id), "The journal of a run.", { run = run.id }) end
 		return "ok"
 	end
 	local message = tostring(err)
-	if run.wrote then ITAM.rewind() end
+	if run.journal then ITAM.rewind(run.id, true) end
 	if string.find(message, CHANGED, 1, true) then return "changed" end
 	return "failed", message
 end
@@ -4177,7 +4951,7 @@ function ITAM.run(name, transitionName, opts)
 			break
 		end
 		local run = {
-			id = tostring(os.time()), page0 = name, page = name, startText = text, startHash = sha(text),
+			id = os.time() .. "-" .. math.random(100000, 999999), page0 = name, page = name, startText = text, startHash = sha(text),
 			me = opts.me or identity.own(), opts = opts, wrote = false, state = state, entered = { [state] = true },
 		}
 		local ok, pcalled, reason = pcall(attempt, run, transition)
@@ -4505,7 +5279,7 @@ end
 -- ITAM.unloadedRefusal(page)
 --
 -- Called when this client has no workflow configured: the reason when
--- the page has an entry on the seals page (which every client reads,
+-- the page has a seal below the seals page (which every client reads,
 -- whatever its configuration). Two causes cannot be told apart: another
 -- client has put a workflow in use that this one has not loaded, or the
 -- workflow was removed on purpose. The reason names both and a way out
@@ -4816,7 +5590,7 @@ command.define {
 ITAM.io = {
 	read = readText, write = writeText, open = openPage, sha = sha, normalise = normalise,
 	frontmatter = parseFrontmatter, state = stateOf,
-	readSeals = readSeals, writeSeals = writeSeals, orderStates = orderStates, validVotes = validVotes,
+	readSeals = readSeals, record = readRecord, changeRecord = changeRecord, orderStates = orderStates, validVotes = validVotes,
 	votedBy = votedBy, contentHash = contentHash, nameOf = nameOf, version = versionOf, info = infoOf,
 	contains = contains, sortedKeys = sortedKeys, without = without,
 }
@@ -6393,6 +7167,23 @@ function ITAM.bar.modified()
 	ITAM.bar.load(ITAM.io.open())
 end
 
+-----------------------------------------------------------------------
+-- ITAM.bar.resume()
+--
+-- After ITAM worked outside a transition (ITAM.renamed, ITAM.drReissue):
+-- the handler did nothing meanwhile, so a change a person made to the
+-- open sealed page in that time is handled now, on its own (the rename
+-- does not wait for the answer); otherwise the text kept is read anew
+-----------------------------------------------------------------------
+function ITAM.bar.resume()
+	local name = ITAM.io.open()
+	if not ITAM.bar.quiet and name and ITAM.bar.needsQuestion(name, ITAM.io.read(name)) then
+		js.window.setTimeout(function() ITAM.bar.modified() end, 0)
+		return
+	end
+	ITAM.bar.load(name)
+end
+
 -- After a run that changed or re-sealed the open page, the text kept in memory is the new sealed text
 function ITAM.onRun(name, page)
 	ITAM.bar.load(ITAM.io.open())
@@ -6409,6 +7200,11 @@ if ITAM.workflow() then
 	event.listen {
 		name = "editor:pageModified",
 		run = function() if not ITAM.bar.quiet then ITAM.bar.modified() end end,
+	}
+	-- a rename made in SilverBullet: the seals follow it (workflow.lua)
+	event.listen {
+		name = "file:renamed",
+		run = function(e) ITAM.renamed(e.data) end,
 	}
 
 	local seen = {}
@@ -6454,8 +7250,9 @@ end
 --   ITAM.views.drChanged()    pages in a sealed state that changed or are
 --                             not sealed, votes that no longer count, a
 --                             status that is no state, seals of pages that
---                             are gone, an unfinished run, the check of
---                             the configuration
+--                             are gone, the seals issued again, an
+--                             unfinished run, the check of the
+--                             configuration
 --   ITAM.views.drLifecycle()  the configured workflow as a Mermaid
 --                             stateDiagram-v2
 --   ITAM.views.drMine()       the votes to cast and the versions to
@@ -6512,31 +7309,35 @@ end
 -- What the detection page shows, as data. opts.pages (a list of page
 -- names) replaces the pages tagged `dr`.
 --
--- Returns: { changed, unsealed, votes, status, orphans, journal,
---   errors, info, leftover }: `changed` and `unsealed` are lists of { page, state }
+-- Returns: { changed, unsealed, votes, status, orphans, journals, unreadable,
+--   errors, info, leftover, reissued }: `changed` and `unsealed` are lists of { page, state }
 --   (a sealed state whose text differs from its seal, or without one),
 --   `votes` of { page, by, vote, version } (votes that do not count for
 --   the version and text of the page), `status` of { page, status }
 --   (not a state of the workflow), `orphans` of page names (seals whose
---   page is gone), `journal` { run, entries } of an unfinished run or
---   nil, `errors` and `info` the check of the configuration. Without a
---   workflow in use only errors and info are filled, and `leftover` (a
---   list of page names: every entry of the seals page, pages that exist
---   included).
+--   page is gone), `journals` { run, at, by, moved, entries } of the
+--   unfinished runs (`entries` their number), `unreadable` the seal pages
+--   that cannot be read, `errors` and `info` the check of the configuration, `reissued`
+--   the record of the seals issued again, newest first. Without a
+--   workflow in use only errors, info and reissued are filled, and
+--   `leftover` (a list of page names: every page with a seal,
+--   pages that exist included).
 -----------------------------------------------------------------------
 function ITAM.drReport(opts)
-	local report = { changed = {}, unsealed = {}, votes = {}, status = {}, orphans = {}, journal = nil,
-		errors = {}, info = {} }
+	local report = { changed = {}, unsealed = {}, votes = {}, status = {}, orphans = {}, journals = {}, unreadable = {},
+		errors = {}, info = {}, reissued = {} }
+	local seals = ITAM.io.readSeals()
+	report.unreadable = seals.unreadable
+	for _, entry in ipairs(seals.reissued) do table.insert(report.reissued, 1, entry) end
 	local check = ITAM.workflowCheck or {}
 	for _, line in ipairs(check.errors or {}) do table.insert(report.errors, line) end
 	for _, line in ipairs(check.info or {}) do table.insert(report.info, line) end
 	local workflow = ITAM.workflow()
 	if not workflow then
 		-- seals left behind by a workflow that is not in use: Remove releases them
-		report.leftover = ITAM.io.sortedKeys(ITAM.io.readSeals().pages)
+		report.leftover = ITAM.io.sortedKeys(seals.pages)
 		return report
 	end
-	local seals = ITAM.io.readSeals()
 	for _, name in ipairs(drNames(opts)) do
 		local text = ITAM.io.read(name)
 		if text then
@@ -6545,7 +7346,8 @@ function ITAM.drReport(opts)
 			if state == nil or workflow.states[state] == nil then
 				table.insert(report.status, { page = name, status = tostring(state) })
 			elseif workflow.states[state].sealed then
-				local entry = seals.pages[name]
+				-- (an unreadable record is not in the list; ITAM.sealOf says so)
+				local entry = seals.pages[name] or ITAM.sealOf(name)
 				if not entry then
 					table.insert(report.unsealed, { page = name, state = state })
 				elseif ITAM.io.sha(text) ~= entry.sha256 then
@@ -6569,11 +7371,8 @@ function ITAM.drReport(opts)
 	for _, name in ipairs(ITAM.io.sortedKeys(seals.pages)) do
 		if ITAM.io.read(name) == nil then table.insert(report.orphans, name) end
 	end
-	local journal = ITAM.unfinishedJournal()
-	if journal then
-		local count = 0
-		for _ in ipairs(journal.entries or {}) do count = count + 1 end
-		report.journal = { run = journal.run, entries = count }
+	for _, journal in ipairs(ITAM.unfinishedJournals()) do
+		table.insert(report.journals, { run = journal.run, at = journal.at, by = journal.by, moved = journal.moved, entries = #journal.entries })
 	end
 	return report
 end
@@ -6607,11 +7406,8 @@ end
 -----------------------------------------------------------------------
 function ITAM.drRemoveSeal(name)
 	if ITAM.io.read(name) ~= nil and ITAM.workflow() then return false, name .. " exists" end
-	local data = ITAM.io.readSeals()
-	if data.pages[name] == nil then return false, name .. " has no seal" end
-	-- rebuilt without the key: assigning nil to a parsed table may leave it
-	data.pages, data.acks = ITAM.io.without(data.pages, name), ITAM.io.without(data.acks, name)
-	ITAM.io.writeSeals(data)
+	if ITAM.sealOf(name) == nil then return false, name .. " has no seal" end
+	ITAM.io.changeRecord(name, function(record) record.seal, record.acks = nil, {} end)
 	return true
 end
 
@@ -6634,6 +7430,70 @@ function ITAM.drRemoveSealAsking(name)
 		if not asked or not yes then return false, "cancelled" end
 	end
 	return ITAM.drRemoveSeal(name)
+end
+
+-----------------------------------------------------------------------
+-- ITAM.drReissueAsking(name)
+--
+-- What the button Re-issue of *Changed since sealed* calls: asks once
+-- (ITAM.bar.confirm, a picker whose Enter cancels), naming the page and
+-- what is sealed, and marked as destructive, because any change is
+-- accepted; Cancel changes nothing. ITAM.drReissue (workflow.lua)
+-- itself never asks.
+--
+-- Returns: true, or false and the reason ("cancelled" when not confirmed)
+-----------------------------------------------------------------------
+function ITAM.drReissueAsking(name)
+	local question = "Issue the seal of " .. name .. " again? It is taken over the page as it is now, whatever "
+		.. "changed. Look at the change first: Revision: Page History."
+	local asked, yes = pcall(ITAM.bar.confirm, question, "Re-issue", name, true)
+	if not asked or yes ~= true then return false, "cancelled" end
+	return ITAM.drReissue(name)
+end
+
+-----------------------------------------------------------------------
+-- ITAM.drRewindAsking(id)
+--
+-- What the button Rewind of *Unfinished run* calls: asks once
+-- (ITAM.bar.confirm, marked as destructive), naming the pages that get
+-- their old text back. A run whose pages were changed since cannot be
+-- rewound: it asks whether to forget the run, which leaves the pages as
+-- they are. ITAM.rewind and ITAM.forgetRun never ask.
+--
+-- Returns: true and what was done, or false and the reason ("cancelled"
+-- when not confirmed)
+-----------------------------------------------------------------------
+function ITAM.drRewindAsking(id)
+	local journal = nil
+	for _, entry in ipairs(ITAM.unfinishedJournals()) do
+		if entry.run == id then journal = entry end
+	end
+	if not journal then return false, "the run is not there any more" end
+	local blockers = ITAM.rewindBlockers(id)
+	local question = "Forget the run? It cannot be rewound, because these pages changed since: "
+		.. table.concat(blockers, ", ") .. ". They stay as they are."
+	if #blockers == 0 then
+		local names, seen = {}, {}
+		for _, entry in ipairs(journal.entries) do
+			if not seen[entry.name] and entry.name then
+				seen[entry.name] = true
+				table.insert(names, entry.name)
+			end
+		end
+		question = "Rewind the run? These pages go back to what they were before it: "
+			.. (#names > 0 and table.concat(names, ", ") or "none, only the counter for the next id")
+			.. ". Do not do it while the run is still going in another browser"
+			.. (journal.moved and ", or if a page was changed since (a run of an older ITAM cannot tell)." or ".")
+	end
+	local asked, yes = pcall(ITAM.bar.confirm, question, #blockers > 0 and "Forget" or "Rewind", id, true)
+	if not asked or yes ~= true then return false, "cancelled" end
+	if #blockers > 0 then
+		ITAM.forgetRun(id)
+		return true, "the run is forgotten"
+	end
+	local count, why = ITAM.rewind(id)
+	if count == 0 then return false, why end
+	return true, "rewound " .. count .. " write(s)"
 end
 
 -----------------------------------------------------------------------
@@ -6660,7 +7520,6 @@ function ITAM.drMineData(opts)
 	if not workflow then return out end
 	local me = ITAM.io.nameOf(opts.me or identity.own())
 	if not me then return out end
-	local seals = ITAM.io.readSeals()
 	local config = ITAM.config()
 	for _, name in ipairs(drNames(opts)) do
 		local text = ITAM.io.read(name)
@@ -6693,7 +7552,7 @@ function ITAM.drMineData(opts)
 				local people = ITAM.identities(fm[role])
 				if #people == 0 then people = ITAM.identities(config.dr[role]) end
 				if ITAM.io.contains(people, me) then
-					local acked = seals.acks[name] and seals.acks[name][string.lower(me)]
+					local acked = ITAM.io.record(name).acks[string.lower(me)]
 					if not (acked and tonumber(acked.version) and tonumber(acked.version) >= version) then
 						table.insert(out.acks, { page = name, role = role, version = version })
 					end
@@ -6707,9 +7566,9 @@ end
 -----------------------------------------------------------------------
 -- ITAM.drAcknowledge(page, opts)
 --
--- Records in the seals page that the person (opts.me, default
+-- Records in the record of the page (workflow.lua) that the person (opts.me, default
 -- identity.own()) has read the version of the page that is in force:
--- seals.acks[page][<name>] = { version, date }. Only what drMineData
+-- acks[<name>] = { version, date }. Only what drMineData
 -- lists for the person can be acknowledged.
 --
 -- Returns: true, or false and the reason
@@ -6720,10 +7579,9 @@ function ITAM.drAcknowledge(page, opts)
 	if not me then return false, "no identity" end
 	local mine = ITAM.drMineData({ me = opts.me, pages = { page } })
 	if #mine.acks == 0 then return false, "there is nothing to acknowledge on " .. page end
-	local data = ITAM.io.readSeals()
-	data.acks[page] = data.acks[page] or {}
-	data.acks[page][string.lower(me)] = { version = mine.acks[1].version, date = os.date("%Y-%m-%d") }
-	ITAM.io.writeSeals(data)
+	ITAM.io.changeRecord(page, function(record)
+		record.acks[string.lower(me)] = { version = mine.acks[1].version, date = os.date("%Y-%m-%d") }
+	end)
 	return true
 end
 
@@ -6910,7 +7768,9 @@ end
 -- ITAM.views.drChanged()
 --
 -- The detection page: every section is always shown, an empty one says
--- *none*. Seal all (after one confirmation naming the pages), Remove
+-- *none*. Re-issue (one changed page, after a question,
+-- ITAM.drReissueAsking), Seal all (after one confirmation naming the
+-- pages), Remove
 -- (the seal of a page that is gone) and Rewind (an unfinished run) are
 -- the buttons, and without a workflow in use Remove in *Seals left
 -- without a workflow* (ITAM.drRemoveSealAsking: it asks first for a page
@@ -6936,7 +7796,12 @@ function ITAM.views.drChanged()
 
 	local changed = {}
 	for _, entry in ipairs(report.changed) do
-		table.insert(changed, row(entry.page, entry.state .. ": the text is not the sealed text"))
+		table.insert(changed, row(entry.page, entry.state .. ": the text is not the sealed text",
+			{ label = "Re-issue", run = function()
+				local ok, why = ITAM.drReissueAsking(entry.page)
+				if why == "cancelled" then return end
+				doneOr(ok, "ITAM: seal of " .. entry.page .. " issued again", why)
+			end }))
 	end
 	root.appendChild(block("Changed since sealed", changed))
 
@@ -6974,13 +7839,35 @@ function ITAM.views.drChanged()
 	end
 	root.appendChild(block("Seals of pages that no longer exist", orphans))
 
+	local reissued = {}
+	for _, entry in ipairs(report.reissued) do
+		local text = tostring(entry.at) .. ", " .. tostring(entry.by) .. ", " .. tostring(entry.kind)
+		local names = {}
+		for _, pair in ipairs(entry.renames or {}) do
+			table.insert(names, tostring(pair.from) .. " → " .. tostring(pair.to))
+		end
+		if #names > 0 then text = text .. ": " .. table.concat(names, ", ") end
+		table.insert(reissued, row(entry.page, text))
+	end
+	root.appendChild(block("Seals issued again", reissued))
+
+	local unreadable = {}
+	for _, name in ipairs(report.unreadable) do
+		table.insert(unreadable, row(name, "repair its yaml block; until then ITAM does not change what it is about"))
+	end
+	root.appendChild(block("Seal pages that cannot be read", unreadable))
+
 	local journal = {}
-	if report.journal then
-		table.insert(journal, row(nil, "a run did not finish (" .. report.journal.entries .. " write(s) recorded)",
-			{ label = "Rewind", run = function()
-				local count = ITAM.rewind()
-				done("ITAM: rewound " .. count .. " write(s)")
-			end }))
+	for _, entry in ipairs(report.journals) do
+		local text = "a run did not finish (" .. entry.entries .. " write(s) recorded)"
+		if entry.at then text = text .. ", started " .. tostring(entry.at) end
+		if entry.by then text = text .. " by " .. tostring(entry.by) end
+		if entry.moved then text = text .. ", with an older ITAM (it may have finished)" end
+		table.insert(journal, row(nil, text, { label = "Rewind", run = function()
+			local ok, what = ITAM.drRewindAsking(entry.run)
+			if what == "cancelled" then return end
+			doneOr(ok, "ITAM: " .. tostring(what), what)
+		end }))
 	end
 	root.appendChild(block("Unfinished run", journal))
 
@@ -6996,7 +7883,7 @@ end
 -- ITAM.views.drMine()
 --
 -- What waits for identity.own(): the votes to cast, and the versions to
--- acknowledge (the button records it in the seals page).
+-- acknowledge (the button records it with the seal).
 -----------------------------------------------------------------------
 function ITAM.views.drMine()
 	local mine = ITAM.drMineData()
